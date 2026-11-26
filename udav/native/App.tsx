@@ -1,3 +1,5 @@
+import { OnlineBattle, preloadOnlineGuest } from "./OnlineBattle";
+import { apiBase } from "./mvp-api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, Image, Pressable, ScrollView, TextInput, Modal, Keyboard, KeyboardAvoidingView, Platform, StatusBar, AppState, useWindowDimensions, StyleSheet } from "react-native";
 import { SvgXml } from "react-native-svg";
@@ -20,6 +22,8 @@ function UdavApp() {
   const viewportHeight = height - (Platform.OS === "android" ? insets.bottom : 0);
   const homeWidth = Math.max(1, Math.min(width - 24, (viewportHeight - top - 62 - bottom - 108) / 1.802));
   const [fontsLoaded] = useFonts({ DelaGothicOne_400Regular, BattleNumbers: require("./assets/fonts/TitanOne-Regular.ttf"), UdavBody: require("./assets/fonts/Arimo-Regular.ttf"), UdavBodyBold: require("./assets/fonts/Arimo-Bold.ttf") });
+  const [online, setOnline] = useState(false);
+  useEffect(preloadOnlineGuest, []);
   const [achievement, setAchievement] = useState(0),
     [achievementBack, setAchievementBack] = useState("");
   function showAchievement(i: number, back = "") {
@@ -81,6 +85,7 @@ function UdavApp() {
     ]);
   }, [battleOpponent]);
   async function start() {
+    if (apiBase) { setSheet(""); setOnline(true); return; }
     if (starting.current) return;
     starting.current = true;
     try {
@@ -163,7 +168,11 @@ function UdavApp() {
     setTab(destination);
   }
   function go(next: string) { Keyboard.dismiss(); if (next !== "battle") { done.current = true; setPlaying(false); } setTab(next); }
-  function openSheet(next: string) { Keyboard.dismiss(); setPinNotice(""); setSheet(next); }
+  function openSheet(next: string) {
+    Keyboard.dismiss();
+    if (apiBase && (next === "challenge" || next === "invite")) { setOnline(true); return; }
+    setPinNotice(""); setSheet(next);
+  }
   const sheetTitle = sheet === "achievement" ? "Достижение" : sheet === "achievements" ? "Твоя коллекция" : sheet === "edit" ? "Твой змеиный стиль" : sheet === "invite" ? "Позови своего удава" : sheet === "player" ? "Профиль игрока" : "Батл с Сашей";
   if (!fontsLoaded) return <View style={v.app} />;
   return <View style={v.app}><View style={{ flex: 1, marginBottom: Platform.OS === "android" ? insets.bottom : 0 }}>
@@ -199,6 +208,7 @@ function UdavApp() {
       </>}
     </ScrollView>}
     {tab !== "battle" && <Navigation tab={tab} bottom={bottom} onChange={go} />}
+    {online && <OnlineBattle onClose={() => setOnline(false)} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />}
     <Modal visible={!!sheet} transparent animationType="slide" statusBarTranslucent onRequestClose={() => openSheet("")}>
       <KeyboardAvoidingView style={v.overlay} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Закрыть окно" onPress={() => openSheet("")} />

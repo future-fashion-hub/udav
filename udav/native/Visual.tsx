@@ -17,8 +17,8 @@ export function FullImage({ source, width }: { source: ImageSourcePropType; widt
   const asset = Image.resolveAssetSource(source);
   return <Image source={source} style={{ width, height: width * (asset?.height ?? 1) / (asset?.width ?? 1) }} resizeMode="contain" />;
 }
-export function ComicButton({ children, onPress, outline = false, style }: { children: string; onPress: () => void; outline?: boolean; style?: ViewStyle }) {
-  return <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => [v.button, outline && { backgroundColor: paper }, style, pressed && { transform: [{ scale: .97 }] }]}><Text style={v.buttonText}>{children}</Text></Pressable>;
+export function ComicButton({ children, onPress, outline = false, style, disabled = false }: { disabled?: boolean; children: string; onPress: () => void; outline?: boolean; style?: ViewStyle }) {
+  return <Pressable accessibilityRole="button" onPress={onPress} disabled={disabled} accessibilityState={{ disabled }} style={({ pressed }) => [v.button, disabled && { opacity: .55 }, outline && { backgroundColor: paper }, style, pressed && { transform: [{ scale: .97 }] }]}><Text style={v.buttonText}>{children}</Text></Pressable>;
 }
 export function Header({ points, onHome, onRank }: { points: number; onHome: () => void; onRank: () => void }) {
   return <View style={v.header}><Pressable accessibilityRole="button" accessibilityLabel="На главную" onPress={onHome}><FullImage source={images.logo} width={112} /></Pressable><Pressable accessibilityRole="button" onPress={onRank} style={v.score}><Text style={v.scoreText}>{points.toLocaleString("ru")} очков</Text></Pressable></View>;
