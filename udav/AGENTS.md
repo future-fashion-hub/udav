@@ -213,3 +213,7 @@ TypeScript, lint and bundle success cannot establish pixel equality or no crashe
 
 ## Android performance and insets — 2026-11-09
 Keep original sticker images and quality unchanged. Virtualize the collection in its own FlatList, never inside a ScrollView. Android bottom safe area is reserved once by the app wrapper; navigation adds only 4px. Home must fit without scrolling and show a live star/points chip. Launcher icon reuses the site logo on lime.
+
+## Battle modes
+
+Keep the existing home, header and bottom navigation. The opponent sheet shows stats and showcase before the battle action opens the three-game chooser. Reuse the home header and bottom navigation on the chooser, reaction and memory screens. All three modes share the same rating, battle history and achievement collection. The chooser uses distinct boa art with each mode's original prop. Reaction has a round pill and a single tap target. Memory has a turn pill and four numbered pads. Leave a clear gap between the player groups and the center VS.

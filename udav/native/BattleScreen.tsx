@@ -52,12 +52,9 @@ export function BattleScreen({ width, you, rival, opponent, result, paused, onRe
         <View style={box(358 * arenaScale, 452 * arenaScale, 100 * arenaScale)}><ReferenceArt rect={[210, 910, 198, 153]} width={100 * arenaScale * scale} label="Против" /></View>
         <View style={box(414 * arenaScale, 490 * arenaScale, 380 * arenaScale)}><Dial value={rival} label={opponent} avatar={require("./assets/udav/avatar-sasha.png")} size={380 * arenaScale * scale} /></View>
       </View>
-      <View style={[box(0, result === null ? 1280 : 1060, 794, 130), s.cheer, { gap: 20 * scale }]}>
-        <Image source={require("./assets/udav/battle-mascot.png")} style={{ width: 145 * scale, height: 145 * scale, resizeMode: "contain" }} />
-        <View style={{ flex: 1 }}>
-          {result === null && !paused && you > rival + 2 ? <ReferenceArt rect={[275, 1302, 550, 46]} width={629 * scale} label={status} /> : <Text accessibilityLiveRegion="polite" style={[s.status, { fontSize: 31 * scale, lineHeight: 40.3 * scale }]}>{status}</Text>}
-          <ReferenceArt rect={[280, 1347, 525, 30]} width={629 * scale} />
-        </View>
+      <View style={[box(0, result === null ? 1280 : 1060, 794, 130), s.cheer]}>
+        {result === null && !paused && you > rival + 2 ? <ReferenceArt rect={[275, 1302, 550, 46]} width={629 * scale} label={status} /> : <Text accessibilityLiveRegion="polite" style={[s.status, { fontSize: 31 * scale, lineHeight: 40.3 * scale }]}>{status}</Text>}
+        <ReferenceArt rect={[280, 1347, 525, 30]} width={629 * scale} />
       </View>
       {result !== null && <View style={[box(0, 1200, 794, 110), { flexDirection: "row", gap: 22 * scale }]}>
         <Pressable accessibilityRole="button" onPress={onReplay} style={[s.action, actionStyle, { flex: 1, padding: 17 * scale, justifyContent: "center" }]}><Text style={[s.actionText, { fontSize: 28 * scale }]}>Ещё раз!</Text></Pressable>
@@ -72,8 +69,8 @@ const s = StyleSheet.create({
   percent: { fontFamily: "BattleNumbers", color: ink, letterSpacing: -1 },
   name: { fontFamily: "DelaGothicOne_400Regular", fontSize: 23, color: ink, textAlign: "center" },
   title: { fontFamily: "DelaGothicOne_400Regular", color: ink, fontSize: 30, marginBottom: 20 },
-  cheer: { flexDirection: "row", gap: 8, alignItems: "center" },
-  status: { fontFamily: "DelaGothicOne_400Regular", color: ink, fontSize: 14, lineHeight: 20 },
+  cheer: { justifyContent: "center", alignItems: "center" },
+  status: { fontFamily: "DelaGothicOne_400Regular", color: ink, fontSize: 14, lineHeight: 20, textAlign: "center" },
   action: { padding: 16, backgroundColor: "#d6ff00", borderWidth: 3, borderColor: ink, borderRadius: 28 },
   actionText: { fontFamily: "DelaGothicOne_400Regular", color: ink, fontSize: 16, textAlign: "center" },
 });

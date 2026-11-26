@@ -6,7 +6,7 @@ const read = path => readFileSync(new URL(`../${path}`, import.meta.url));
 const hash = path => createHash('sha256').update(read(path)).digest('hex');
 
 test('every image referenced by native screens matches the browser master', () => {
-  const files = ['native/App.tsx', 'native/Visual.tsx', 'native/BattleScreen.tsx', 'native/achievements.ts'];
+  const files = ['native/App.tsx', 'native/Visual.tsx', 'native/BattleScreen.tsx', 'native/MiniGames.tsx', 'native/achievements.ts'];
   const assets = new Set(files.flatMap(file => [...read(file).toString().matchAll(/require\("\.\/assets\/udav\/([^"\n]+)"\)/g)].map(match => match[1])));
   assert.ok(assets.size >= 40);
   for (const asset of assets) assert.equal(hash(`native/assets/udav/${asset}`), hash(`public/assets/udav/${asset}`), asset);

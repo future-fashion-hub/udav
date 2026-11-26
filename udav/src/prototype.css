@@ -42,10 +42,19 @@
   padding: 0;
 }
 .avatar-hotspot {
-  right: 2%;
-  top: 20%;
-  width: 17%;
-  height: 67%;
+  right: 2.9%;
+  top: 26%;
+  width: 15.7%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  overflow: hidden;
+}
+.art-header .avatar-hotspot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #ead8fa;
 }
 .points-hotspot {
   left: 47%;
@@ -54,11 +63,19 @@
   height: 30%;
 }
 .points-hotspot span {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .2em;
+  height: 100%;
+  box-sizing: border-box;
   background: var(--udav-lime);
-  border-radius: 30px;
+  border: 2px solid var(--udav-ink);
+  border-radius: 12px;
+  box-shadow: 1px 1.5px 0 #17120e, 2px 3px 0 #17120e;
   font-size: 14px;
   font-weight: 800;
+  white-space: nowrap;
 }
 .image-button {
   display: block;
@@ -381,9 +398,6 @@ p {
   opacity: 0;
   width: 33.33%;
   height: 100%;
-}
-.nearby img {
-  clip-path: inset(0 14% 0 0);
 }
 .udav-nav {
   left: 50%;
@@ -969,8 +983,8 @@ p {
 }
 .home-challenge{justify-content:center;gap:12px}.home-art .home-challenge .challenge-bolt{display:block;width:38px;height:38px;flex:0 0 38px;object-fit:contain;mix-blend-mode:darken;transform:translateY(3px)}
 
-/* Center the visible avatar/name artwork; source has unused map space on right. */
 .home-art .nearby img { transform: translateX(13.2%); clip-path: inset(0 29.5% 0 0); }
+
 
 /* Battle: independent live progress, diagonal composition from the chosen mock. */
 .battle-screen { padding-bottom: 38px; }
@@ -1017,7 +1031,6 @@ p {
   font: 400 35px/1 "Dela Gothic One", sans-serif;
 }
 .battle-cheer { display: flex; align-items: center; gap: 12px; margin: 10px 0 8px; }
-.battle-cheer img { width: 102px; height: 112px; object-fit: contain; flex-shrink: 0; }
 .battle-cheer p {
   margin: 0; padding-bottom: 7px; border-bottom: 3px solid var(--udav-purple);
   font: 400 16px/1.4 "Dela Gothic One", sans-serif;
@@ -1052,7 +1065,6 @@ p {
 .battle-versus { width: 22%; left: 25%; top: 66%; transform: none; }
 .battle-rays { position: absolute; width: 22%; right: 0; top: -10%; }
 .battle-cheer { margin: 0; gap: 8px; }
-.battle-cheer > img { width: 94px; height: 104px; }
 .battle-cheer-copy { flex: 1; min-width: 0; }
 .battle-cheer p { color: var(--udav-ink); border: 0; padding: 0; font-size: 14px; }
 .battle-exit { color: #736d67; margin-top: 4px; }
@@ -1064,6 +1076,38 @@ p {
   overflow: hidden;
 }
 .battle-fixed-header { flex: 0 0 62px; margin: 0 0 8px; }
+
+.mini-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 56px 0 calc(59px + var(--mobile-safe-area-height, 34px));
+  --mini-display: "Dela Gothic One", sans-serif;
+}
+.mini-header { width: min(calc(100% - 40px), 360px); margin: 0 auto; }
+.mini-header .art-header > img { display: block; width: 100%; height: auto; }
+.mini-stage-host { flex: 1; min-height: 0; display: grid; place-items: start center; }
+.mini-stage { position: relative; }
+.mini-layer { position: absolute; display: block; }
+.mini-sprite { position: absolute; inset: 0; background-repeat: no-repeat; pointer-events: none; }
+.mini-page .mini-art-button { padding: 0; border: 0; background: transparent; overflow: hidden; color: var(--udav-ink); }
+.mini-page .mini-art-button:focus-visible { outline: 3px solid #7224a2; outline-offset: 2px; }
+.mini-page .mini-art-button:not(:disabled):active { transform: translateY(2px); }
+.mini-page .mini-wait-target { background: #ead8f5; border-style: solid; border-color: var(--udav-ink); border-radius: 50%; font-family: var(--mini-display); }
+.mini-page .mini-pad-sprite.is-lit { display: grid; place-items: center; color: white; background: #6114af; font-family: var(--mini-display); line-height: 1; }
+.mini-live-score, .mini-live-status { display: grid; place-items: center; box-sizing: border-box; border-style: solid; border-color: var(--udav-ink); border-radius: 999px; font-family: var(--mini-display); line-height: 1; text-align: center; white-space: nowrap; }
+.mini-live-score { background: var(--udav-lime); }
+.mini-live-status { background: var(--udav-paper); }
+.mini-stage-name { font-family: var(--mini-display); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini-live-summary { display: grid; align-content: center; justify-items: center; gap: 12px; text-align: center; }
+.mini-live-summary b { font: 22px var(--mini-display); }
+.mini-live-summary .primary { margin: 0; }
+.mini-result-type { display: grid; place-items: center; font-family: var(--mini-display); font-weight: 400; text-align: center; white-space: nowrap; }
+.mini-result-burst { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.mini-result-delta { position: relative; line-height: 1; display: grid; gap: .03em; }
+.mini-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
 .battle-fit { flex: 1; min-height: 0; position: relative; }
 .battle-fit-canvas {
   position: absolute; width: 794px; height: 1480px; left: 50%; top: 0;
@@ -1079,11 +1123,25 @@ p {
 .battle-fit-canvas .is-you .battle-player-name { width: 41.2%; }
 .battle-fit-canvas .is-opponent .battle-player-name { width: 58.2%; }
 .battle-fit-canvas .battle-versus { width: 100px; left: 358px; top: 452px; }
-.battle-fit-canvas .battle-cheer { position: absolute; top: 1280px; left: 0; width: 794px; height: 130px; gap: 20px; }
-.battle-fit-canvas .battle-cheer > img { width: 145px; height: 145px; }
+.battle-fit-canvas .battle-cheer { position: absolute; top: 1280px; left: 82.5px; width: 629px; height: 130px; text-align: center; }
 .battle-fit-canvas .battle-cheer p { font-size: 31px; line-height: 1.3; }
 .battle-fit-canvas .battle-exit { position: absolute; top: 1420px; left: 0; width: 100%; height: 60px; margin: 0; font-size: 34px; }
 .battle-fit-canvas .is-finished .battle-arena { transform: scale(.84); transform-origin: top left; left: 63px; }
 .battle-fit-canvas .is-finished .battle-cheer { top: 1060px; }
 .battle-fit-canvas .battle-result-actions { position: absolute; top: 1200px; width: 100%; display: flex; gap: 22px; margin: 0; }
 .battle-fit-canvas .battle-result-actions button { flex: 1; min-height: 110px; font-size: 28px; }
+.udav-shell .inner-header .score-value, .udav-shell .points-hotspot .score-value {
+  font-family: Arial, sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.profile-choices { border: 0; margin: 0 0 16px; padding: 0; min-width: 0; }
+.profile-choices legend { margin-bottom: 8px; }
+.avatar-choices, .status-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.profile-choices button { border: 1px solid #dfd4e7; background: var(--udav-paper); color: var(--udav-ink); }
+.profile-choices button[aria-pressed="true"] { border-color: var(--udav-ink); background: var(--udav-lime); }
+.avatar-choices button { width: 56px; height: 56px; padding: 3px; border-radius: 50%; }
+.avatar-choices img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.status-choices button { border-radius: 20px; padding: 8px 12px; font: 700 14px/1.2 Arial, sans-serif; }
+.invite-link { overflow-wrap: anywhere; user-select: text; }

@@ -1,9 +1,12 @@
+import { BattleResult, GamePicker, MiniArena } from "./MiniGames";
+import { defaultProfile, profileAvatars, profileStatuses, profileStorageKey, readProfile } from "../native/profile-options";
+import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame } from "../native/mini-battle";
 import { Icon } from "@mdi/react";
 import { mdiLightningBolt, mdiTrophy, mdiSnake } from "@mdi/js";
 import { Pencil1Icon } from "@radix-ui/react-icons";
 import "@fontsource/dela-gothic-one/cyrillic-400.css";
 import "@fontsource/dela-gothic-one/latin-400.css";
-import { useState, useEffect, useRef, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useState, useEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { createStrokeDetector, decayProgress } from "./battle-motion";
 import {
   MobileScroll,
@@ -174,7 +177,7 @@ function Stickers({
   );
 }
 
-type Match = { won: boolean; time: string; opponent?: string };
+type Match = { won: boolean; time: string; opponent?: string; game?: Game; delta?: number };
 type MotionState = "waiting" | "ready" | "denied" | "unsupported";
 function ReferenceArt({ rect, label, className = "" }: { rect: [number, number, number, number]; label?: string; className?: string }) {
   const [x, y, w, h] = rect;
@@ -217,8 +220,6 @@ function BattleDial({ value, label, avatar, opponent = false }: {
 export default function Prototype() {
   const [tab, setTab] = useState("home"),
     [sheet, setSheet] = useState(""),
-    [name, setName] = useState("Данила"),
-    [bio, setBio] = useState("Спокоен как удав. Пока не начался батл."),
     [points, setPoints] = useState(1240),
     [matches, setMatches] = useState<Match[]>([
       { won: true, time: "Вчера, 21:42", opponent: "Саша" },
@@ -228,8 +229,36 @@ export default function Prototype() {
     [you, setYou] = useState(0),
     [rival, setRival] = useState(0),
     [result, setResult] = useState<boolean | null>(null),
-    [playing, setPlaying] = useState(false),
-    [copied, setCopied] = useState(false);
+    [playing, setPlaying] = useState(false);
+  const [profile, setProfile] = useState(() => {
+    try { return readProfile(localStorage.getItem(profileStorageKey)); }
+    catch { return defaultProfile; }
+  });
+  const { name, bio, avatar, status } = profile;
+  const [profileDraft, setProfileDraft] = useState(profile);
+  const [inviteNotice, setInviteNotice] = useState("");
+  const inviteUrl = new URL(window.location.pathname, window.location.origin);
+  const canInvite = !["localhost", "127.0.0.1", "[::1]"].includes(inviteUrl.hostname);
+  const avatarArt = profileAvatars[avatar].art;
+
+  async function shareInvite(copy: boolean) {
+    try {
+      if (!copy && navigator.share) {
+        await navigator.share({ title: "УДАВ", text: "Залетай в УДАВ!", url: inviteUrl.href });
+        return;
+      }
+      await navigator.clipboard.writeText(inviteUrl.href);
+      setInviteNotice("Ссылка скопирована.");
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        setInviteNotice("Скопируй ссылку из строки ниже.");
+      }
+    }
+  }
+  const [lastDelta, setLastDelta] = useState(0);
+  const [miniGame, setMiniGame] = useState<MiniGame>("reaction");
+  const [miniRound, setMiniRound] = useState(0);
+  const [pickerOrigin, setPickerOrigin] = useState({ tab: "home", sheet: "challenge" });
   const [motionState, setMotionState] = useState<MotionState>("waiting");
   const [battleOpponent, setBattleOpponent] = useState("Саша");
   const lastMotion = useRef(0);
@@ -287,16 +316,20 @@ export default function Prototype() {
     if (t !== "battle") { done.current = true; setPlaying(false); }
     setTab(t);
   }
-  function finish(won: boolean) {
+  const finish = useCallback((won: boolean, game: Game = "shake") => {
     if (done.current) return;
     done.current = true;
     setPlaying(false);
     setResult(won);
-    setPoints((p) => Math.max(0, p + (won ? 25 : -15)));
+    const delta = won ? localBattlePoints : -Math.min(points, localBattlePoints);
+    setLastDelta(delta);
+    setPoints(p => p + delta);
     setMatches((m) => [
       {
         won,
         opponent: battleOpponent,
+        game,
+        delta,
         time: new Date().toLocaleTimeString("ru", {
           hour: "2-digit",
           minute: "2-digit",
@@ -304,7 +337,7 @@ export default function Prototype() {
       },
       ...m,
     ]);
-  }
+  }, [battleOpponent, points]);
   async function start() {
     if (starting.current) return;
     starting.current = true;
@@ -318,8 +351,6 @@ export default function Prototype() {
       else if (Motion.requestPermission && await Motion.requestPermission() !== "granted") state = "denied";
     } catch { state = "denied"; }
     setMotionState(state);
-    if (sheet === "player") setBattleOpponent(selectedPlayer.name);
-    else if (tab !== "battle") setBattleOpponent("Саша");
     setSheet("");
     go("battle");
     progress.current = 0;
@@ -376,21 +407,93 @@ export default function Prototype() {
       window.removeEventListener("devicemotion", onMotion);
     };
   }, [playing, tab]);
+  function showGames() {
+    keyboard.hide();
+    setBattleOpponent(sheet === "player" ? selectedPlayer.name : "Саша");
+    setPickerOrigin({ tab, sheet });
+    setSheet("");
+    go("games");
+  }
+  function startMini(game: MiniGame) {
+    go("mini");
+    done.current = false;
+    setMiniGame(game);
+    setMiniRound(value => value + 1);
+  }
+  const finishMini = useCallback((won: boolean) => finish(won, miniGame), [finish, miniGame]);
+  const homeHeader = <div className="art-header">
+                <img src={a("header")} alt="УДАВ" />
+                <button
+                  className="hotspot avatar-hotspot"
+                  aria-label="Мой профиль"
+                  onClick={() => go("profile")}
+                >
+                  {avatar !== 0 && <img src={a(avatarArt)} alt="" />}
+                </button>
+                <button
+                  className="hotspot points-hotspot"
+                  aria-label={`${points} очков — рейтинг`}
+                  onClick={() => go("rank")}
+                >
+                  <span className="score-value"><b aria-hidden="true">★</b> {points.toLocaleString("ru")}</span>
+                </button>
+              </div>;
+  const shakeFinished = tab === "battle" && result !== null;
+  const navigation = <nav className="udav-nav" aria-label="Навигация">
+          {[
+            ["home", "Батлы", "nav-battle"],
+            ["rank", "Рейтинг", "nav-cup"],
+            ["profile", "Профиль", "nav-snake-profile"],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              aria-current={(tab === id || (id === "home" && (tab === "games" || tab === "mini" || shakeFinished))) ? "page" : undefined}
+              onClick={() => go(id)}
+            >
+              <Icon
+                path={
+                  id === "home"
+                    ? mdiLightningBolt
+                    : id === "rank"
+                      ? mdiTrophy
+                      : mdiSnake
+                }
+                size={1.125}
+                aria-hidden="true"
+              />
+              {label}
+            </button>
+          ))}
+        </nav>;
+  if (tab === "games" || tab === "mini" || shakeFinished) return (
+    <div ref={shell} className="udav-shell">
+      <main className="mini-page">
+        <div className="mini-header">{homeHeader}</div>
+        {tab === "games" ? <GamePicker opponent={battleOpponent}
+          onChoose={game => { if (game === "shake") void start(); else startMini(game); }}
+          onBack={() => { go(pickerOrigin.tab); setSheet(pickerOrigin.sheet); }} />
+          : shakeFinished ? <BattleResult game="shake" won={result === true} delta={lastDelta} opponent={battleOpponent}
+            score={`${Math.round(you)}% : ${Math.round(rival)}%`} onReplay={() => { void start(); }} onBack={() => go("games")} />
+          : <MiniArena key={miniRound} game={miniGame} delta={lastDelta} opponent={battleOpponent} onFinish={finishMini}
+            onReplay={() => startMini(miniGame)} onExit={() => go("games")} />}
+      </main>
+      {navigation}
+    </div>
+  );
   if (tab === "battle") return <div ref={shell} className="udav-shell">
     <main className="battle-page">
       <header className="inner-header battle-fixed-header">
         <button aria-label="На главную" onClick={() => go("home")}><img src={a("logo")} alt="УДАВ" /></button>
-        <button className="score" onClick={() => go("rank")}>{points.toLocaleString("ru")} очков</button>
+        <button className="score score-value" aria-label={`${points} очков — рейтинг`} onClick={() => go("rank")}>★ {points.toLocaleString("ru")}</button>
       </header>
       <BattleFit><section className={`battle-content ${result !== null ? "is-finished" : ""}`} data-fd-id="battle-content">
                   <h1 className="battle-title" data-fd-id="battle-title">{result === null ? <ReferenceArt rect={[45, 15, 770, 316]} label="Тряси до победы" /> : result ? "Вот это победа!" : "Реванш за тобой"}</h1>
                   <div className="battle-arena" data-fd-id="battle-arena">
-                    <BattleDial value={you} label="Ты" avatar="avatar-me" />
+                    <BattleDial value={you} label="Ты" avatar={avatarArt} />
                     <ReferenceArt className="battle-versus" rect={[210, 910, 198, 153]} label="Против" />
                     <BattleDial value={rival} label={battleOpponent} avatar="avatar-sasha" opponent />
                   </div>
                   <div className="battle-cheer" data-fd-id="battle-cheer">
-                    <img src={a("battle-mascot")} alt="Удав настроен на победу" />
                     <div className="battle-cheer-copy"><p role="status">{result !== null ? (result ? "+25 очков. Красиво!" : "В следующий раз дожмёшь!") : motionState !== "ready" ? "Готов? Начинай трясти!" : you > rival + 2 ? <ReferenceArt rect={[275, 1302, 550, 46]} label="Ты впереди. Не сбавляй!" /> : rival > you + 2 ? "Догоняй, всё ещё впереди!" : "Ноздря в ноздрю!"}</p><ReferenceArt rect={[280, 1347, 525, 30]} /></div>
                   </div>
                   {result !== null && <div className="battle-result-actions">
@@ -407,23 +510,7 @@ export default function Prototype() {
         <main>
           {tab === "home" ? (
             <div className="home-art" data-fd-id="section-home">
-              <div className="art-header">
-                <img src={a("header")} alt="УДАВ" />
-                <button
-                  className="hotspot avatar-hotspot"
-                  aria-label="Мой профиль"
-                  onClick={() => go("profile")}
-                />
-                <button
-                  className="hotspot points-hotspot"
-                  aria-label={`${points} очков — рейтинг`}
-                  onClick={() => go("rank")}
-                >
-                  {points !== 1240 && (
-                    <span>{points.toLocaleString("ru")} очков</span>
-                  )}
-                </button>
-              </div>
+              {homeHeader}
               <img
                 className="hero"
                 data-fd-id="art-snake"
@@ -435,7 +522,7 @@ export default function Prototype() {
                 aria-label="Саша рядом"
                 onClick={() => setSheet("challenge")}
               >
-                <img src={a("nearby-row")} alt="Саша • рядом" />
+                <img src={a("nearby-row")} alt="" />
               </button>
               <button
                 className="home-challenge"
@@ -447,7 +534,7 @@ export default function Prototype() {
               </button>
               <button
                 className="image-button invite"
-                onClick={() => setSheet("invite")}
+                onClick={() => { setInviteNotice(""); setSheet("invite"); }}
               >
                 <img src={a("invite-button")} alt="Пригласить друга" />
               </button>
@@ -458,31 +545,31 @@ export default function Prototype() {
                 <button aria-label="На главную" onClick={() => go("home")}>
                   <img src={a("logo")} alt="УДАВ" />
                 </button>
-                <button className="score" onClick={() => go("rank")}>
-                  {points.toLocaleString("ru")} очков
+                <button className="score score-value" aria-label={`${points} очков — рейтинг`} onClick={() => go("rank")}>
+                  ★ {points.toLocaleString("ru")}
                 </button>
               </header>
               {tab === "rank" && (
                 <>
                   <p className="eyebrow">ЛИГА ТРЯСКИ</p>
                   <h1>Кто главный трясун?</h1>
-                  <p>Победа +25 · Поражение −15</p>
+                  <p>Победа +25 · Поражение −25</p>
                   <div className="ranking">
                     {[
                       { name: "Тряси_и_плачь", points: 2180 },
                       { name: "Аня Анаконда", points: 1925 },
                       { name: "Саша", points: 1480 },
-                      { name, points },
+                      { name, points, self: true },
                     ]
                       .sort((a, b) => b.points - a.points)
                       .map((u, i) => (
                         <button
                           className={
-                            "rank-row " + (u.name === name ? "is-me" : "")
+                            "rank-row " + (u.self ? "is-me" : "")
                           }
                           key={i}
                           onClick={() =>
-                            u.name === name
+                            u.self
                               ? go("profile")
                               : (setSelectedPlayer(u), setSheet("player"))
                           }
@@ -500,13 +587,13 @@ export default function Prototype() {
                           )}
                           <img
                             src={a(
-                              u.name === name ? "avatar-me" : "avatar-sasha",
+                              u.self ? avatarArt : "avatar-sasha",
                             )}
                             alt=""
                           />
                           <strong>
                             {u.name}
-                            {u.name === name && (
+                            {u.self && (
                               <small>Это ты. Красавчик!</small>
                             )}
                           </strong>
@@ -525,19 +612,19 @@ export default function Prototype() {
                     <div className="profile-avatar-wrap">
                       <img
                         className="profile-avatar"
-                        src={a("avatar-me")}
+                        src={a(avatarArt)}
                         alt="Мой аватар"
                       />
                       <img className="profile-crown" src={a("crown")} alt="" />
                       <button
                         className="profile-edit"
                         aria-label="Редактировать профиль"
-                        onClick={() => setSheet("edit")}
+                        onClick={() => { setProfileDraft({ name, bio, avatar, status }); setSheet("edit"); }}
                       >
                         <Pencil1Icon width={22} height={22} />
                       </button>
                     </div>
-                    <p className="eyebrow">ТОТ ЕЩЁ УДАВ</p>
+                    <p className="eyebrow">{profileStatuses[status].toLocaleUpperCase("ru")}</p>
                     <h1>{name}</h1>
                     <p>{bio}</p>
                   </div>
@@ -580,10 +667,10 @@ export default function Prototype() {
                         <strong>
                           {m.opponent || "Саша"}
                           <small>
-                            {m.won ? "Победа!" : "Реванш ещё будет"} · {m.time}
+                            {m.won ? "Победа!" : "Реванш ещё будет"} · {m.time}{m.game && m.game !== "shake" ? ` · ${games.find(game => game.id === m.game)?.name}` : ""}
                           </small>
                         </strong>
-                        <b>{m.won ? "+25" : "−15"}</b>
+                        <b>{formatBattleDelta(m.delta ?? (m.won ? 25 : -15))}</b>
                       </div>
                     ))
                   )}
@@ -594,34 +681,7 @@ export default function Prototype() {
           )}
         </main>
       </MobileScroll>
-      {tab !== "battle" && (
-        <nav className="udav-nav" aria-label="Навигация">
-          {[
-            ["home", "Батлы", "nav-battle"],
-            ["rank", "Рейтинг", "nav-cup"],
-            ["profile", "Профиль", "nav-snake-profile"],
-          ].map(([id, label, icon]) => (
-            <button
-              key={id}
-              aria-current={tab === id ? "page" : undefined}
-              onClick={() => go(id)}
-            >
-              <Icon
-                path={
-                  id === "home"
-                    ? mdiLightningBolt
-                    : id === "rank"
-                      ? mdiTrophy
-                      : mdiSnake
-                }
-                size={1.125}
-                aria-hidden="true"
-              />
-              {label}
-            </button>
-          ))}
-        </nav>
-      )}
+      {navigation}
       <BottomSheet
         snap={sheet === "achievements" ? 0.88 : 0.82}
         open={!!sheet}
@@ -671,9 +731,9 @@ export default function Prototype() {
               />
 
               <p>
-                <b>Победа +25 · Поражение −15</b>
+                <b>Победа +25 · Поражение −25</b>
               </p>
-              <button className="primary" onClick={start}>
+              <button className="primary" onClick={showGames}>
                 Начать батл
               </button>
             </>
@@ -735,30 +795,25 @@ export default function Prototype() {
           )}
           {sheet === "invite" && (
             <>
-              <p>Отправь другу свой игровой код:</p>
-              <strong className="invite-code">UDAV-DANILA</strong>
-              <button
-                className="primary"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText("UDAV-DANILA");
-                    setCopied(true);
-                  } catch {
-                    setCopied(false);
-                  }
-                }}
-              >
-                {copied ? "Код скопирован" : "Скопировать код"}
-              </button>
-              <p className="note">
-                Подключение друзей появится вместе с сервером.
-              </p>
+              {canInvite ? <>
+                <p>Отправь другу ссылку на УДАВ.</p>
+                {typeof navigator.share === "function" && <button className="primary" onClick={() => void shareInvite(false)}>Поделиться ссылкой</button>}
+                <button className="outline" onClick={() => void shareInvite(true)}>Скопировать ссылку</button>
+                <p className="note invite-link">{inviteUrl.href}</p>
+                {inviteNotice && <p className="note" role="status">{inviteNotice}</p>}
+              </> : <p className="note">Это локальная версия. Ссылкой на УДАВ можно поделиться из опубликованной версии.</p>}
+              <p className="note">Совместный батл по коду доступен в Android-версии с подключённым сервером.</p>
             </>
           )}
           {sheet === "edit" && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (!profileDraft.name.trim()) return;
+                const saved = { ...profileDraft, name: profileDraft.name.trim() };
+                try { localStorage.setItem(profileStorageKey, JSON.stringify(saved)); }
+                catch { /* Storage can be disabled in embedded previews. */ }
+                setProfile(saved);
                 keyboard.hide();
                 setSheet("");
               }}
@@ -768,18 +823,36 @@ export default function Prototype() {
                 <KeyboardInput
                   required
                   maxLength={24}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  value={profileDraft.name}
+                  onChange={(e) => setProfileDraft({ ...profileDraft, name: e.target.value })}
                 />
               </label>
               <label>
                 О себе
                 <KeyboardInput
                   maxLength={100}
-                  value={bio}
-                  onChange={(e) => setBio(e.target.value)}
+                  value={profileDraft.bio}
+                  onChange={(e) => setProfileDraft({ ...profileDraft, bio: e.target.value })}
                 />
               </label>
+              <fieldset className="profile-choices">
+                <legend>Аватар</legend>
+                <div className="avatar-choices">
+                  {profileAvatars.map((option, index) => <button key={option.art} type="button"
+                    aria-label={option.label} aria-pressed={profileDraft.avatar === index}
+                    onClick={() => setProfileDraft({ ...profileDraft, avatar: index })}>
+                    <img src={a(option.art)} alt="" />
+                  </button>)}
+                </div>
+              </fieldset>
+              <fieldset className="profile-choices">
+                <legend>Статус</legend>
+                <div className="status-choices">
+                  {profileStatuses.map((option, index) => <button key={option} type="button"
+                    aria-pressed={profileDraft.status === index}
+                    onClick={() => setProfileDraft({ ...profileDraft, status: index })}>{option}</button>)}
+                </div>
+              </fieldset>
               <button className="primary" type="submit">
                 Сохранить
               </button>
@@ -811,7 +884,7 @@ export default function Prototype() {
                 ids={[0, 1, 3]}
                 onSelect={(i) => showAchievement(i, "player")}
               />
-              <button className="primary" onClick={start}>
+              <button className="primary" onClick={showGames}>
                 Батл
               </button>
             </>

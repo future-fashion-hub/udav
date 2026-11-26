@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AppState, Modal, Text, TextInput, View } from "react-native";
+import { AppState, Modal, Share, Text, TextInput, View } from "react-native";
 import { DeviceMotion } from "expo-sensors";
 import * as Clipboard from "expo-clipboard";
 import { BattleScreen } from "./BattleScreen";
@@ -256,6 +256,7 @@ export function OnlineBattle({ onClose, width, height, top, bottom }: {
         <SheetBody>
           {!!error && <Text accessibilityLiveRegion="polite" style={v.note}>{error}</Text>}
           {!room && !needsGuest && <>
+            <Text style={v.note}>Создай комнату и отправь код другу. Если код уже у тебя, введи его ниже.</Text>
             <ComicButton onPress={() => enter(false)} disabled={busy}>Создать батл</ComicButton>
             <TextInput style={v.input} value={code} onChangeText={value => setCode(value.toUpperCase())}
               autoCapitalize="characters" autoCorrect={false} maxLength={6} placeholder="Код комнаты" accessibilityLabel="Код комнаты" />
@@ -264,6 +265,10 @@ export function OnlineBattle({ onClose, width, height, top, bottom }: {
           {needsGuest && <ComicButton disabled={busy} onPress={() => { void run(async () => { await getGuest(); setNeedsGuest(false); }); }}>Продолжить как гость</ComicButton>}
           {!!room && !finish && !matchInterrupted && <>
             <Text selectable style={v.sheetH2}>{room.code}</Text>
+            <ComicButton onPress={() => {
+              void Share.share({ message: `Залетай на батл в УДАВ! Открой «Пригласить друга» и введи код ${room.code}.` })
+                .catch(() => setError("Не удалось поделиться. Скопируй код комнаты."));
+            }}>Поделиться приглашением</ComicButton>
             <ComicButton outline onPress={() => { void Clipboard.setStringAsync(room.code).catch(() => setError("Не удалось скопировать код.")); }}>Скопировать код</ComicButton>
             {phase === "countdown" ? <Text accessibilityLiveRegion="polite" style={v.sheetH2}>{remaining || "Старт!"}</Text> :
               <Text style={v.note}>{!connected ? "Подключение…" : !opponent?.connected ? "Ждём второго игрока" : self?.ready ? "Ждём готовности соперника" : "Соперник подключился"}</Text>}

@@ -1,3 +1,7 @@
+import { BattleResult, GamePicker, MiniArena } from "./MiniGames";
+import { defaultProfile, profileAvatars, profileStatuses, profileStorageKey, readProfile } from "./profile-options";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame } from "./mini-battle";
 import { OnlineBattle, preloadOnlineGuest } from "./OnlineBattle";
 import { apiBase } from "./mvp-api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -5,15 +9,19 @@ import { View, Text, Image, Pressable, ScrollView, TextInput, Modal, Keyboard, K
 import { SvgXml } from "react-native-svg";
 import { pencilXml } from "./icons";
 import { useFonts, DelaGothicOne_400Regular } from "@expo-google-fonts/dela-gothic-one";
-import * as Clipboard from "expo-clipboard";
 import { DeviceMotion } from "expo-sensors";
 import { SafeAreaProvider, initialWindowMetrics, useSafeAreaInsets } from "react-native-safe-area-context";
 import { BattleScreen } from "./BattleScreen";
 import { createStrokeDetector, decayProgress } from "./battle-motion";
 import { achievements, stickers } from "./achievements";
-import { bodyBold, ink, lime, images, cups, v, FullImage, ComicButton, Header, Showcase, Navigation, OpponentStats, Collection, SheetBody, DetailArt } from "./Visual";
+import { ink, lime, images, cups, v, FullImage, ComicButton, Header, Showcase, Navigation, OpponentStats, Collection, SheetBody, DetailArt } from "./Visual";
 export default function App() { return <SafeAreaProvider initialMetrics={initialWindowMetrics}><UdavApp /></SafeAreaProvider>; }
-type Match = { won: boolean; time: string; opponent?: string };
+const profileChoiceStyles = StyleSheet.create({
+  choice: { borderWidth: 1, borderColor: "#dfd4e7", borderRadius: 24, paddingHorizontal: 12, paddingVertical: 8 },
+  selected: { borderColor: ink, backgroundColor: lime },
+  avatar: { width: 56, height: 56, paddingHorizontal: 0, paddingVertical: 0, borderRadius: 28, alignItems: "center", justifyContent: "center" },
+});
+type Match = { won: boolean; time: string; opponent?: string; game?: Game; delta?: number };
 function UdavApp() {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -23,6 +31,10 @@ function UdavApp() {
   const homeWidth = Math.max(1, Math.min(width - 24, (viewportHeight - top - 62 - bottom - 108) / 1.802));
   const [fontsLoaded] = useFonts({ DelaGothicOne_400Regular, BattleNumbers: require("./assets/fonts/TitanOne-Regular.ttf"), UdavBody: require("./assets/fonts/Arimo-Regular.ttf"), UdavBodyBold: require("./assets/fonts/Arimo-Bold.ttf") });
   const [online, setOnline] = useState(false);
+  const [lastDelta, setLastDelta] = useState(0);
+  const [miniGame, setMiniGame] = useState<MiniGame>("reaction");
+  const [miniRound, setMiniRound] = useState(0);
+  const [pickerOrigin, setPickerOrigin] = useState({ tab: "home", sheet: "challenge" });
   useEffect(preloadOnlineGuest, []);
   const [achievement, setAchievement] = useState(0),
     [achievementBack, setAchievementBack] = useState("");
@@ -46,8 +58,6 @@ function UdavApp() {
   });
   const [tab, setTab] = useState("home"),
     [sheet, setSheet] = useState(""),
-    [name, setName] = useState("Данила"),
-    [bio, setBio] = useState("Спокоен как удав. Пока не начался батл."),
     [points, setPoints] = useState(1240),
     [history, setHistory] = useState<Match[]>([
       { won: true, time: "Вчера, 21:42", opponent: "Саша" },
@@ -65,17 +75,35 @@ function UdavApp() {
   const [battleOpponent, setBattleOpponent] = useState("Саша");
   const starting = useRef(false);
   const [pinNotice, setPinNotice] = useState("");
-  const [copied, setCopied] = useState(false);
-  const finish = useCallback((won: boolean) => {
+  const [profile, setProfile] = useState(defaultProfile);
+  const { name, bio, avatar, status } = profile;
+  const [profileDraft, setProfileDraft] = useState(profile);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    void AsyncStorage.getItem(profileStorageKey).then(value => {
+      if (mounted) setProfile(readProfile(value));
+    }).catch(() => {}).finally(() => {
+      if (mounted) setProfileLoaded(true);
+    });
+    return () => { mounted = false; };
+  }, []);
+  const avatarSources = [images.me, stickers[0], stickers[1]];
+  const avatarSource = avatarSources[avatar];
+  const finish = useCallback((won: boolean, game: Game = "shake") => {
     if (done.current) return;
     done.current = true;
     setPlaying(false);
     setResult(won);
-    setPoints((p) => Math.max(0, p + (won ? 25 : -15)));
+    const delta = won ? localBattlePoints : -Math.min(points, localBattlePoints);
+    setLastDelta(delta);
+    setPoints(p => p + delta);
     setHistory((h) => [
       {
         won,
         opponent: battleOpponent,
+        game,
+        delta,
         time: new Date().toLocaleTimeString("ru", {
           hour: "2-digit",
           minute: "2-digit",
@@ -83,7 +111,7 @@ function UdavApp() {
       },
       ...h,
     ]);
-  }, [battleOpponent]);
+  }, [battleOpponent, points]);
   async function start() {
     if (apiBase) { setSheet(""); setOnline(true); return; }
     if (starting.current) return;
@@ -97,8 +125,6 @@ function UdavApp() {
         }
       } catch { /* Unsupported/denied sensors must never prevent screen entry. */ }
       setSensor(false);
-      if (sheet === "player") setBattleOpponent(selectedPlayer.name);
-      else if (tab !== "battle") setBattleOpponent("Саша");
       setSheet("");
       setTab("battle");
       setResult(null);
@@ -170,44 +196,75 @@ function UdavApp() {
   function go(next: string) { Keyboard.dismiss(); if (next !== "battle") { done.current = true; setPlaying(false); } setTab(next); }
   function openSheet(next: string) {
     Keyboard.dismiss();
-    if (apiBase && (next === "challenge" || next === "invite")) { setOnline(true); return; }
+    if (apiBase && next === "invite") { setOnline(true); return; }
+    if (next === "edit") setProfileDraft({ name, bio, avatar, status });
     setPinNotice(""); setSheet(next);
   }
+  function showGames() {
+    setBattleOpponent(sheet === "player" ? selectedPlayer.name : "Саша");
+    setPickerOrigin({ tab, sheet });
+    setSheet("");
+    setTab("games");
+  }
+  function startMini(game: MiniGame) {
+    done.current = false;
+    setPlaying(false);
+    setMiniGame(game);
+    setMiniRound(value => value + 1);
+    setTab("mini");
+  }
+  const finishMini = useCallback((won: boolean) => finish(won, miniGame), [finish, miniGame]);
+  function chooseGame(game: Game) {
+    if (game === "shake") void start();
+    else startMini(game);
+  }
   const sheetTitle = sheet === "achievement" ? "Достижение" : sheet === "achievements" ? "Твоя коллекция" : sheet === "edit" ? "Твой змеиный стиль" : sheet === "invite" ? "Позови своего удава" : sheet === "player" ? "Профиль игрока" : "Батл с Сашей";
-  if (!fontsLoaded) return <View style={v.app} />;
+  const shakeFinished = tab === "battle" && result !== null;
+  const homeHeader = <View style={{ height: homeWidth * 230 / 852, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <FullImage source={images.logo} width={homeWidth * .34} />
+        <Pressable accessibilityLabel={`${points} очков — рейтинг`} onPress={() => go("rank")}
+          style={[v.score, { maxWidth: homeWidth * .44, borderWidth: 2, borderRadius: 12, boxShadow: "1px 1.5px 0 #17120e, 2px 3px 0 #17120e", paddingHorizontal: 9, paddingVertical: 5 }]}>
+          <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.25}
+            style={v.scoreText}>★ {points.toLocaleString("ru")}</Text>
+        </Pressable>
+        <Pressable accessibilityLabel="Мой профиль" onPress={() => go("profile")}><Image source={avatarSource} style={{ width: homeWidth * .15, height: homeWidth * .15, borderRadius: homeWidth }} /></Pressable>
+      </View>;
+  if (!fontsLoaded || !profileLoaded) return <View style={v.app} />;
   return <View style={v.app}><View style={{ flex: 1, marginBottom: Platform.OS === "android" ? insets.bottom : 0 }}>
     <StatusBar barStyle="dark-content" />
     {tab === "home" ? <View style={{ flex: 1, paddingTop: top, paddingBottom: 62 + bottom, alignItems: "center", justifyContent: "center" }}><View style={{ width: homeWidth }}>
-      <View style={{ height: homeWidth * 230 / 852, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <FullImage source={images.logo} width={homeWidth * .34} />
-        <Pressable accessibilityLabel={`${points} очков — рейтинг`} onPress={() => go("rank")} style={{ backgroundColor: lime, borderRadius: 30, paddingHorizontal: 9, paddingVertical: 5 }}><Text style={{ fontFamily: bodyBold, fontSize: homeWidth * .038, color: ink }}>★ {points.toLocaleString("ru")} очков</Text></Pressable>
-        <Pressable accessibilityLabel="Мой профиль" onPress={() => go("profile")}><Image source={images.me} style={{ width: homeWidth * .15, height: homeWidth * .15, borderRadius: homeWidth }} /></Pressable>
-      </View>
+      {homeHeader}
       <FullImage source={images.hero} width={homeWidth} />
-      <Pressable accessibilityLabel="Саша рядом" onPress={() => openSheet("challenge")} style={{ height: homeWidth * 199 / 852, overflow: "hidden" }}><View style={{ left: homeWidth * .132, width: homeWidth * .705, overflow: "hidden" }}><FullImage source={images.nearby} width={homeWidth} /></View></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel="Саша рядом" onPress={() => openSheet("challenge")} style={{ height: homeWidth * 199 / 852, overflow: "hidden" }}><View style={{ left: homeWidth * .132, width: homeWidth * .705, overflow: "hidden" }}><FullImage source={images.nearby} width={homeWidth} /></View></Pressable>
       <Pressable accessibilityRole="button" onPress={() => openSheet("challenge")} style={[v.button, { width: "94.48%", minHeight: 64, alignSelf: "center", flexDirection: "row", gap: 12, alignItems: "center", paddingHorizontal: 20, paddingVertical: 15, marginTop: 0, marginBottom: 5 }]}><Text style={[v.buttonText, { fontSize: 17, lineHeight: 22.1 }]}>Вызвать на батл</Text><Image source={images.bolt} style={{ width: 38, height: 38, resizeMode: "contain", transform: [{ translateY: 3 }] }} /></Pressable>
       <Pressable accessibilityLabel="Пригласить друга" onPress={() => openSheet("invite")} style={{ alignSelf: "center", marginTop: 2.35, marginBottom: 12 }}><FullImage source={images.invite} width={homeWidth * .561} /></Pressable>
-    </View></View> : tab === "battle" ? <View style={{ flex: 1, paddingTop: top, paddingHorizontal: 20, paddingBottom: bottom + 8 }}>
+    </View></View> : tab === "games" || tab === "mini" || shakeFinished ? <View style={{ flex: 1, paddingTop: top, paddingBottom: 58 + bottom }}>
+      <View style={{ alignSelf: "center", width: homeWidth }}>{homeHeader}</View>
+      {tab === "games" ? <GamePicker opponent={battleOpponent} onChoose={chooseGame} onBack={() => { setTab(pickerOrigin.tab); setSheet(pickerOrigin.sheet); }} />
+        : shakeFinished ? <BattleResult game="shake" won={result === true} delta={lastDelta} opponent={battleOpponent}
+          score={`${Math.round(you)}% : ${Math.round(rival)}%`} onReplay={() => { void start(); }} onBack={() => go("games")} />
+        : <MiniArena key={miniRound} game={miniGame} delta={lastDelta} opponent={battleOpponent} onFinish={finishMini} onReplay={() => startMini(miniGame)} onExit={() => go("games")} />}
+    </View> : tab === "battle" ? <View style={{ flex: 1, paddingTop: top, paddingHorizontal: 20, paddingBottom: bottom + 8 }}>
       <View style={{ height: 62, marginBottom: 8 }}><Header points={points} onHome={() => go("home")} onRank={() => go("rank")} /></View>
       <BattleScreen width={width - 40} you={you} rival={rival} opponent={battleOpponent} result={result} paused={!sensor} onReplay={start} onHistory={() => exitBattle("profile")} onExit={() => exitBattle()} />
     </View> : <ScrollView key={tab} contentContainerStyle={[v.content, { paddingTop: top }]}>
       <Header points={points} onHome={() => go("home")} onRank={() => go("rank")} />
       {tab === "rank" && <>
-        <Text style={[v.eyebrow, { marginTop: 0 }]}>ЛИГА ТРЯСКИ</Text><Text style={[v.title, { marginTop: 0, marginBottom: 2 }]}>Кто главный трясун?</Text><Text style={[v.body, { marginBottom: 0 }]}>Победа +25 · Поражение −15</Text>
-        <View style={v.ranking}>{[{ name: "Тряси_и_плачь", points: 2180 }, { name: "Аня Анаконда", points: 1925 }, { name: "Саша", points: 1480 }, { name, points }].sort((a, b) => b.points - a.points).map((player, index) => <Pressable key={player.name} accessibilityRole="button" onPress={() => { if (player.name === name) go("profile"); else { setSelectedPlayer(player); openSheet("player"); } }} style={[v.rankRow, { backgroundColor: player.name === name ? lime : ["#f2e5ff", "#eee9e2", "#f2ddc7"][index] }]}>
+        <Text style={[v.eyebrow, { marginTop: 0 }]}>ЛИГА ТРЯСКИ</Text><Text style={[v.title, { marginTop: 0, marginBottom: 2 }]}>Кто главный трясун?</Text><Text style={[v.body, { marginBottom: 0 }]}>Победа +25 · Поражение −25</Text>
+        <View style={v.ranking}>{[{ name: "Тряси_и_плачь", points: 2180 }, { name: "Аня Анаконда", points: 1925 }, { name: "Саша", points: 1480 }, { name, points, self: true }].sort((a, b) => b.points - a.points).map((player, index) => <Pressable key={player.self ? "self" : player.name} accessibilityRole="button" onPress={() => { if (player.self) go("profile"); else { setSelectedPlayer(player); openSheet("player"); } }} style={[v.rankRow, { backgroundColor: player.self ? lime : ["#f2e5ff", "#eee9e2", "#f2ddc7"][index] }]}>
           {index < 3 ? <Image source={cups[index]} style={v.rankCup} /> : <Text style={v.rankNumber}>{index + 1}</Text>}
-          <Image source={player.name === name ? images.me : images.sasha} style={v.avatar} />
-          <View style={{ flex: 1 }}><Text style={v.rankName}>{player.name}</Text>{player.name === name && <Text style={v.rankSub}>Это ты. Красавчик!</Text>}</View><Text style={v.rankPoints}>{player.points.toLocaleString("ru")}</Text>
+          <Image source={player.self ? avatarSource : images.sasha} style={v.avatar} />
+          <View style={{ flex: 1 }}><Text style={v.rankName}>{player.name}</Text>{player.self && <Text style={v.rankSub}>Это ты. Красавчик!</Text>}</View><Text style={v.rankPoints}>{player.points.toLocaleString("ru")}</Text>
         </Pressable>)}</View><Text style={v.note}>Демонстрационный рейтинг</Text>
       </>}
       {tab === "profile" && <>
-        <View style={v.profileTop}><View style={v.avatarWrap}><Image source={images.me} style={v.profileAvatar} /><Image source={images.crown} style={v.crown} /><Pressable accessibilityLabel="Редактировать профиль" onPress={() => openSheet("edit")} style={v.edit}><SvgXml xml={pencilXml} width={22} height={22} color={ink} /></Pressable></View><Text style={[v.eyebrow, { marginTop: 0 }]}>ТОТ ЕЩЁ УДАВ</Text><Text style={v.profileName}>{name}</Text><Text style={[v.body, { textAlign: "center", marginBottom: 0 }]}>{bio}</Text></View>
+        <View style={v.profileTop}><View style={v.avatarWrap}><Image source={avatarSource} style={v.profileAvatar} /><Image source={images.crown} style={v.crown} /><Pressable accessibilityLabel="Редактировать профиль" onPress={() => openSheet("edit")} style={v.edit}><SvgXml xml={pencilXml} width={22} height={22} color={ink} /></Pressable></View><Text style={[v.eyebrow, { marginTop: 0, textAlign: "center" }]}>{profileStatuses[status].toLocaleUpperCase("ru")}</Text><Text style={v.profileName}>{name}</Text><Text style={[v.body, { textAlign: "center", marginBottom: 0 }]}>{bio}</Text></View>
         <View style={v.stats}>{[[history.filter(m => m.won).length, "Побед"], [points, "Очков"], [history.length, "Батлов"]].map(([value, label], index) => <View key={label} style={[v.stat, index === 1 && v.statMiddle]}><Text style={v.statNumber}>{value}</Text><Text style={v.small}>{label}</Text></View>)}</View>
         <Text style={v.h2}>На витрине</Text><Showcase ids={pins} onSelect={id => showAchievement(id)} /><ComicButton outline style={{ marginTop: 0, marginBottom: 0 }} onPress={() => openSheet("achievements")}>{`Выбрать достижения · ${pins.length}/3`}</ComicButton>
-        <Text style={v.h2}>История батлов</Text>{history.length === 0 ? <View style={{ paddingVertical: 12 }}><Text style={[v.body, { textAlign: "center" }]}>Пока тихо. Самое время пошуметь!</Text><ComicButton onPress={() => go("home")}>Найти соперника</ComicButton></View> : history.map((match, index) => <View key={index} style={v.history}><Image source={images.sasha} style={v.historyAvatar} /><View style={{ flex: 1 }}><Text style={v.historyName}>{match.opponent || "Саша"}</Text><Text style={v.historySub}>{match.won ? "Победа!" : "Реванш ещё будет"} · {match.time}</Text></View><Text style={v.historyName}>{match.won ? "+25" : "−15"}</Text></View>)}
+        <Text style={v.h2}>История батлов</Text>{history.length === 0 ? <View style={{ paddingVertical: 12 }}><Text style={[v.body, { textAlign: "center" }]}>Пока тихо. Самое время пошуметь!</Text><ComicButton onPress={() => go("home")}>Найти соперника</ComicButton></View> : history.map((match, index) => <View key={index} style={v.history}><Image source={images.sasha} style={v.historyAvatar} /><View style={{ flex: 1 }}><Text style={v.historyName}>{match.opponent || "Саша"}</Text><Text style={v.historySub}>{match.won ? "Победа!" : "Реванш ещё будет"} · {match.time}{match.game && match.game !== "shake" ? ` · ${games.find(game => game.id === match.game)?.name}` : ""}</Text></View><Text style={v.historyName}>{formatBattleDelta(match.delta ?? (match.won ? 25 : -15))}</Text></View>)}
       </>}
     </ScrollView>}
-    {tab !== "battle" && <Navigation tab={tab} bottom={bottom} onChange={go} />}
+    {(tab !== "battle" || shakeFinished) && <Navigation tab={tab === "games" || tab === "mini" || shakeFinished ? "home" : tab} bottom={bottom} onChange={go} />}
     {online && <OnlineBattle onClose={() => setOnline(false)} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />}
     <Modal visible={!!sheet} transparent animationType="slide" statusBarTranslucent onRequestClose={() => openSheet("")}>
       <KeyboardAvoidingView style={v.overlay} behavior={Platform.OS === "ios" ? "padding" : undefined}>
@@ -217,12 +274,41 @@ function UdavApp() {
           {sheet === "achievements" ? <Collection pins={pins} onSelect={id => showAchievement(id, "achievements")} onDone={() => openSheet("")} notice={pinNotice} /> : <SheetBody>
             {(sheet === "challenge" || sheet === "player") && <>
               <Image source={images.sasha} style={[v.sheetAvatar, { height: 65 * 197 / 169 }]} /><Text style={v.sheetH2}>{sheet === "player" ? selectedPlayer.name : "Ну что, вздёрнем?"}</Text><OpponentStats rating={sheet === "player" ? selectedPlayer.points : 1480} /><Showcase ids={[0, 1, 3]} onSelect={id => showAchievement(id, sheet)} />
-              {sheet === "challenge" && <Text style={[v.body, { textAlign: "center", fontWeight: "700" }]}>Победа +25 · Поражение −15</Text>}
-              <ComicButton onPress={() => { void start(); }}>{sheet === "player" ? "Батл" : "Начать батл"}</ComicButton>
+              {sheet === "challenge" && <Text style={[v.body, { textAlign: "center", fontWeight: "700" }]}>Победа +25 · Поражение −25</Text>}
+              <ComicButton onPress={showGames}>{sheet === "player" ? "Батл" : "Начать батл"}</ComicButton>
             </>}
             {sheet === "achievement" && <><DetailArt source={stickers[achievement]} /><Text style={v.detailTitle}>{achievements[achievement].name}</Text><Text style={[v.body, { textAlign: "center" }]}>{achievements[achievement].desc}</Text>{achievementBack !== "challenge" && <><Text style={v.notice}>{pinNotice}</Text><ComicButton onPress={toggleAchievement}>{pins.includes(achievement) ? "Снять с витрины" : "Выставить на витрину"}</ComicButton></>}<ComicButton outline style={{ backgroundColor: "#f1e7db" }} onPress={() => openSheet(achievementBack)}>Назад</ComicButton></>}
-            {sheet === "invite" && <><Text style={[v.body, { textAlign: "center" }]}>Отправь другу свой игровой код:</Text><Text selectable style={{ fontFamily: bodyBold, fontWeight: "700", fontSize: 28, textAlign: "center", color: ink, paddingVertical: 25 }}>UDAV-DANILA</Text><ComicButton onPress={() => { void Clipboard.setStringAsync("UDAV-DANILA").then(() => setCopied(true)).catch(() => setCopied(false)); }}>{copied ? "Код скопирован" : "Скопировать код"}</ComicButton><Text style={v.note}>Подключение друзей появится вместе с сервером.</Text></>}
-            {sheet === "edit" && <><Text style={v.label}>Имя</Text><TextInput accessibilityLabel="Имя" maxLength={24} value={name} onChangeText={setName} style={v.input} /><Text style={v.label}>О себе</Text><TextInput accessibilityLabel="О себе" maxLength={100} value={bio} onChangeText={setBio} style={v.input} /><ComicButton onPress={() => { if (name.trim()) openSheet(""); }}>Сохранить</ComicButton></>}
+            {sheet === "invite" && <Text style={v.note}>Приглашения по коду доступны после подключения к серверу.</Text>}
+            {sheet === "edit" && <>
+              <Text style={v.label}>Имя</Text>
+              <TextInput accessibilityLabel="Имя" maxLength={24} value={profileDraft.name} onChangeText={value => setProfileDraft({ ...profileDraft, name: value })} style={v.input} />
+              <Text style={v.label}>О себе</Text>
+              <TextInput accessibilityLabel="О себе" maxLength={100} value={profileDraft.bio} onChangeText={value => setProfileDraft({ ...profileDraft, bio: value })} style={v.input} />
+              <Text style={v.label}>Аватар</Text>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {profileAvatars.map((option, index) => <Pressable key={option.art} accessibilityRole="button"
+                  accessibilityLabel={option.label} accessibilityState={{ selected: profileDraft.avatar === index }}
+                  onPress={() => setProfileDraft({ ...profileDraft, avatar: index })}
+                  style={[profileChoiceStyles.choice, profileChoiceStyles.avatar, profileDraft.avatar === index && profileChoiceStyles.selected]}>
+                  <Image source={avatarSources[index]} style={{ width: 48, height: 48, borderRadius: 24 }} />
+                </Pressable>)}
+              </View>
+              <Text style={v.label}>Статус</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                {profileStatuses.map((option, index) => <Pressable key={option} accessibilityRole="button"
+                  accessibilityState={{ selected: profileDraft.status === index }}
+                  onPress={() => setProfileDraft({ ...profileDraft, status: index })}
+                  style={[profileChoiceStyles.choice, profileDraft.status === index && profileChoiceStyles.selected]}>
+                  <Text style={v.scoreText}>{option}</Text>
+                </Pressable>)}
+              </View>
+              <ComicButton disabled={!profileDraft.name.trim()} onPress={() => {
+                const saved = { ...profileDraft, name: profileDraft.name.trim() };
+                setProfile(saved);
+                void AsyncStorage.setItem(profileStorageKey, JSON.stringify(saved)).catch(() => {});
+                openSheet("");
+              }}>Сохранить</ComicButton>
+            </>}
           </SheetBody>}
         </View>
       </KeyboardAvoidingView>

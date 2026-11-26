@@ -21,7 +21,7 @@ export function ComicButton({ children, onPress, outline = false, style, disable
   return <Pressable accessibilityRole="button" onPress={onPress} disabled={disabled} accessibilityState={{ disabled }} style={({ pressed }) => [v.button, disabled && { opacity: .55 }, outline && { backgroundColor: paper }, style, pressed && { transform: [{ scale: .97 }] }]}><Text style={v.buttonText}>{children}</Text></Pressable>;
 }
 export function Header({ points, onHome, onRank }: { points: number; onHome: () => void; onRank: () => void }) {
-  return <View style={v.header}><Pressable accessibilityRole="button" accessibilityLabel="На главную" onPress={onHome}><FullImage source={images.logo} width={112} /></Pressable><Pressable accessibilityRole="button" onPress={onRank} style={v.score}><Text style={v.scoreText}>{points.toLocaleString("ru")} очков</Text></Pressable></View>;
+  return <View style={v.header}><Pressable accessibilityRole="button" accessibilityLabel="На главную" onPress={onHome}><FullImage source={images.logo} width={112} /></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`${points} очков — рейтинг`} onPress={onRank} style={v.score}><Text style={v.scoreText}>★ {points.toLocaleString("ru")}</Text></Pressable></View>;
 }
 // Measure the row, not the PNG: Android can otherwise use the bitmap's intrinsic
 // dimensions when percentage width/aspectRatio participate in an auto-sized row.
@@ -64,7 +64,7 @@ export const v = StyleSheet.create({
   app: { flex: 1, backgroundColor: paper }, content: { paddingHorizontal: 20, paddingBottom: 78 },
   header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 24 },
   score: { borderWidth: 3, borderColor: ink, boxShadow: base, backgroundColor: lime, borderRadius: 30, padding: 12 },
-  scoreText: { fontFamily: bodyBold, fontSize: 16, fontWeight: "800", color: ink },
+  scoreText: { fontFamily: bodyBold, fontSize: 14, color: ink },
   title: { fontFamily: bodyBold, fontSize: 40, fontWeight: "900", lineHeight: 41.6, letterSpacing: -1.7, color: ink, marginTop: 10, marginBottom: 16 },
   body: { fontFamily: body, fontSize: 14, lineHeight: 21, color: ink, marginVertical: 14 },
   small: { fontFamily: body, fontSize: 12, lineHeight: 18, color: ink },
