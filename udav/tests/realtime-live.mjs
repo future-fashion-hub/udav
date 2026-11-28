@@ -1,0 +1,342 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createRequire, registerHooks } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
+
+registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith(".ts") && /^\.\.?\/[^.]+$/.test(specifier)) {
+      return next(`${specifier}.ts`, context);
+    }
+    return next(specifier, context);
+  },
+});
+
+const { createRealtimeApi } = await import("../native/realtime-api.ts");
+const { RealtimeBattle, miniSnapshot } = await import("../native/realtime-battle.ts");
+const { onlineMotion } = await import("../native/use-realtime-battle.ts");
+const require = createRequire(new URL("../native/package.json", import.meta.url));
+const WebSocket = require("ws");
+const apiOrigin = process.env.UDAV_TEST_API;
+const webOrigin = process.env.UDAV_TEST_WEB_ORIGIN ?? apiOrigin;
+const trace = process.env.UDAV_TEST_TRACE === "1";
+assert(apiOrigin, "Set UDAV_TEST_API to the backend selected for the acceptance run.");
+
+const memoryStorage = () => {
+  let data = null;
+  return { read: async () => data, write: async value => { data = value; } };
+};
+
+function testClient(platform = "android") {
+  const sessionStorage = memoryStorage();
+  const matchStorage = memoryStorage();
+  const wires = [];
+  const rejected = [];
+  const tickets = [];
+  let socket;
+  let cookie = "";
+  let droppedAck;
+  let omitAck = false;
+  let recoverFinalOverRest = false;
+  function makeApi() {
+    return createRealtimeApi({
+      origin: apiOrigin, platform, uuid: randomUUID, sessionStorage,
+      async request(url, options) {
+        const headers = new Headers(options.headers);
+        if (platform === "web") {
+          headers.set("Origin", webOrigin);
+          if (cookie) headers.set("Cookie", cookie);
+        }
+        const response = await fetch(url, { ...options, headers });
+        const value = response.headers.get("Set-Cookie");
+        if (value && platform === "web") {
+          assert(/^udav_refresh=.*HttpOnly/i.test(value) && /; Secure/i.test(value) && /; SameSite=Lax/i.test(value),
+            "web refresh cookie has its expected security attributes");
+          cookie = value.split(";", 1)[0];
+        }
+        return response;
+      },
+      openSocket(url) {
+        tickets.push(url);
+        const socketForClient = new WebSocket(url, {
+          origin: platform === "web" ? webOrigin : new URL(apiOrigin).origin,
+        });
+        socket = socketForClient;
+        const send = socketForClient.send.bind(socketForClient);
+        socketForClient.send = wire => {
+          wires.push(wire);
+          const action = JSON.parse(wire);
+          if (trace && action.type === "battle.memory.press") console.log("press", action.seq, action.payload);
+          if (omitAck && action.type === "battle.memory.press") {
+            omitAck = false;
+            droppedAck = action.id;
+          }
+          send(wire);
+        };
+        return {
+          get readyState() { return socketForClient.readyState; },
+          set onopen(listener) { socketForClient.on("open", listener); },
+          set onclose(listener) { socketForClient.on("close", listener); },
+          set onerror(listener) { socketForClient.on("error", listener); },
+          set onmessage(listener) {
+            socketForClient.on("message", buffer => {
+              const data = buffer.toString();
+              const event = JSON.parse(data);
+              if (trace) {
+                const { type, serverSeq, payload } = event;
+                if (type === "battle.state") console.log("state", serverSeq, payload.round, payload.roundPhase, payload.players.map(player => player.entered));
+                if (type === "battle.memory.flash") console.log("flash", serverSeq, payload.round, payload.index, payload.value);
+                if (type === "battle.ack" || type === "battle.action_rejected") console.log(type, serverSeq, payload.seq, payload.code);
+              }
+              if (event.type === "battle.action_rejected") rejected.push(event.payload.code);
+              if (event.type === "battle.finished" && recoverFinalOverRest) {
+                socketForClient.terminate();
+                return;
+              }
+              if (event.type === "battle.ack" && event.payload.actionId === droppedAck) {
+                droppedAck = undefined;
+                return;
+              }
+              listener({ data });
+            });
+          },
+          send: wire => socketForClient.send(wire),
+          close: () => socketForClient.close(),
+        };
+      },
+    });
+  }
+  let api = makeApi();
+  let match = new RealtimeBattle(api, matchStorage);
+  const timer = setInterval(() => match.tick(), 100);
+  timer.unref();
+  return {
+    get api() { return api; },
+    get match() { return match; },
+    wires, tickets, makeApi, rejected,
+    close() { clearInterval(timer); match.leave(); },
+    disconnect() { socket.terminate(); },
+    async restartFromStorage() {
+      match.setForeground(false);
+      api = makeApi();
+      match = new RealtimeBattle(api, matchStorage);
+      assert(await match.restore(), "the persisted match can be reopened");
+    },
+    dropNextMemoryAck() { omitAck = true; },
+    forceRestFinal() { recoverFinalOverRest = true; },
+  };
+}
+
+async function until(predicate, description, timeout = 12000) {
+  const end = performance.now() + timeout;
+  while (performance.now() < end) {
+    const value = predicate();
+    if (value) return value;
+    await delay(20);
+  }
+  throw new Error(`Timed out: ${description}`);
+}
+
+const roomView = client => client.match.getView();
+const gameState = client => roomView(client).state;
+const phase = client => gameState(client)?.roundPhase;
+const commandCount = (client, type) => client.wires.filter(wire => JSON.parse(wire).type === type).length;
+const self = client => roomView(client).self.userId;
+const canPlay = client => roomView(client).connection === "connected";
+
+async function sameResult(host, guest, room, expected) {
+  const first = await until(() => roomView(host).result, "host receives final");
+  const second = await until(() => roomView(guest).result, "guest receives final");
+  const rest = await host.api.battle(room.battleId);
+  assert.equal(first.resultId, second.resultId);
+  assert.equal(rest.result?.resultId, first.resultId);
+  assert.equal(first.outcome, expected);
+  assert.equal(first.game, room.game);
+  assert(first.players.every(player => player.ratingDelta === 0));
+  return first;
+}
+
+async function play(game, scenario) {
+  if (process.env.UDAV_TEST_GAME && process.env.UDAV_TEST_GAME !== game) return;
+  const host = testClient();
+  const guest = testClient(game === "reaction" ? "web" : "android");
+  try {
+    await host.match.enter(game);
+    const room = roomView(host).room;
+    assert(room, roomView(host).error);
+    assert.match(room.code, /^[A-Z2-7]{6}$/);
+    assert.equal(room.rulesVersion, game === "shake" ? 2 : 1);
+    await guest.match.enter("shake", room.code);
+    assert.equal(roomView(guest).room?.game, game, roomView(guest).error);
+    await until(() => [host, guest].every(client => canPlay(client) && gameState(client)?.players.filter(player => player.connected).length === 2),
+      "both players subscribe");
+    if (game === "reaction") {
+      const outsider = testClient();
+      try {
+        await assert.rejects(outsider.api.join(room.code, randomUUID()), { code: "ROOM_FULL", status: 409 });
+      } finally { outsider.close(); }
+      const refreshed = await guest.makeApi().profile();
+      assert.equal(refreshed.userId, self(guest), "web refresh keeps the account");
+      const oldTicket = new WebSocket(host.tickets[0]);
+      await new Promise((resolve, reject) => {
+        oldTicket.once("open", () => { oldTicket.close(); reject(new Error("ticket was accepted a second time")); });
+        oldTicket.once("unexpected-response", (_request, response) => {
+          response.resume();
+          try { assert.equal(response.statusCode, 401); resolve(); } catch (error) { reject(error); }
+        });
+        oldTicket.once("error", reject);
+      });
+      host.match.ready();
+      await until(() => gameState(host)?.players.find(player => player.userId === self(host))?.ready, "host ready");
+      const connections = host.tickets.length;
+      host.disconnect();
+      await until(() => host.tickets.length > connections && canPlay(host)
+        && !gameState(host)?.players.find(player => player.userId === self(host))?.ready, "ready resets after disconnect");
+    }
+    if (game === "shake") {
+      const before = commandCount(host, "battle.ready");
+      host.match.setForeground(false);
+      host.match.ready(room.battleId);
+      assert.equal(commandCount(host, "battle.ready"), before, "ready waits while the app is backgrounded");
+      host.match.setForeground(true);
+    } else {
+      host.match.ready();
+    }
+    guest.match.ready();
+    await until(() => [host, guest].every(client => gameState(client)?.phase === "countdown"), "both clients count down");
+    await until(() => [host, guest].every(client => gameState(client)?.phase === "active"), "both clients enter game");
+    await scenario(host, guest, room);
+    const refreshed = await host.makeApi().profile();
+    assert.equal(refreshed.userId, self(host), "Android refresh keeps the account");
+    console.log(`${game}: OK`);
+  } catch (error) {
+    for (const client of [host, guest]) {
+      const view = roomView(client);
+      console.error({
+        game, phase: view.state?.phase, round: view.state?.round, roundPhase: view.state?.roundPhase,
+        scores: view.state?.players.map(player => player.score), reason: view.roundResult?.reason,
+        error: view.error, rejected: client.rejected,
+      });
+    }
+    throw error;
+  } finally {
+    host.close();
+    guest.close();
+  }
+}
+
+await play("shake", async (host, guest, room) => {
+  let feed = onlineMotion(host.match.stroke);
+  let direction = 1;
+  feed(-10, null, 0);
+  async function stroke() {
+    feed(direction * 10, null, 0);
+    direction = -direction;
+    await delay(205);
+  }
+  for (let index = 0; index < 5; index++) await stroke();
+  await until(() => gameState(guest)?.players.some(player => player.userId === self(host) && player.progress > 15), "two authoritative progress bars");
+  const before = host.tickets.length;
+  const userId = self(host);
+  await host.restartFromStorage();
+  await until(() => host.tickets.length > before && canPlay(host) && gameState(host)?.phase === "active", "active reconnection", 8500);
+  assert.equal(self(host), userId);
+  assert.equal(roomView(host).room.battleId, room.battleId);
+  feed = onlineMotion(host.match.stroke);
+  feed(-direction * 10, null, 0);
+  for (let index = 0; index < 30 && !roomView(host).result; index++) await stroke();
+  const result = await sameResult(host, guest, room, "win");
+  assert.equal(result.winnerId, self(host));
+  assert.deepEqual(new Set(host.wires.flatMap(wire => JSON.parse(wire).payload?.strokes?.map(stroke => stroke.direction) ?? [])), new Set([1, -1]));
+});
+
+await play("reaction", async (host, guest, room) => {
+  await until(() => phase(host) === "wait", "reaction wait");
+  host.match.press();
+  await until(() => roomView(guest).roundResult?.reason === "false_start", "server detects false start");
+  await until(() => roomView(host).roundResult?.reason === "timeout", "server times out second round");
+  await until(() => phase(guest) === "signal" && gameState(guest).round === 3, "third round signal");
+  guest.match.press();
+  const result = await sameResult(host, guest, room, "win");
+  assert.equal(result.winnerId, self(guest));
+});
+
+await play("memory", async (host, guest, room) => {
+  const flashes = new Map();
+  const unsubscribe = host.match.subscribe(() => {
+    const flash = gameState(host)?.flash;
+    if (flash) flashes.set(`${flash.round}/${flash.index}`, flash.value);
+  });
+  try {
+    await until(() => phase(host) === "input", "memory input");
+    assert.equal(gameState(host).flash, undefined);
+    assert.equal(gameState(host).length, 3);
+    host.dropNextMemoryAck();
+    for (let index = 0; index < 3; index++) {
+      const value = flashes.get(`1/${index}`);
+      assert(value >= 1 && value <= 4);
+      host.match.press(value);
+      await until(() => !roomView(host).inputPending, "memory action cleared");
+    }
+    await until(() => roomView(host).roundResult?.reason === "completed"
+      && roomView(host).roundResult?.winnerId === self(host), "all three memory digits accepted");
+    const presses = host.wires.filter(wire => JSON.parse(wire).type === "battle.memory.press");
+    assert.equal(presses[0], presses[1], "lost ACK is retried with the exact original frame");
+    await until(() => phase(host) === "watch" && gameState(host).round === 2 && gameState(host).flash, "second round flash");
+    const ticketCount = guest.tickets.length;
+    guest.disconnect();
+    await until(() => guest.tickets.length > ticketCount && canPlay(guest) && gameState(guest).round === 2, "resume current memory round");
+    await until(() => phase(guest) === "input", "resume memory input");
+    const state = gameState(guest);
+    assert.equal(miniSnapshot("memory", state, self(guest), guest.match.serverNow()).lit, null);
+    const previous = commandCount(guest, "battle.memory.press");
+    const correct = flashes.get("2/0");
+    assert(correct >= 1 && correct <= 4, "observe the first value in round two");
+    guest.forceRestFinal();
+    guest.match.press(correct === 1 ? 2 : 1);
+    assert.equal(commandCount(guest, "battle.memory.press"), previous + 1);
+    const result = await sameResult(host, guest, room, "win");
+    assert.equal(result.winnerId, self(host));
+    assert.deepEqual(host.rejected, []);
+  } finally { unsubscribe(); }
+});
+
+if (apiOrigin.startsWith("https:") && (!process.env.UDAV_TEST_GAME || process.env.UDAV_TEST_GAME === "demo")) {
+  process.env.EXPO_PUBLIC_API_URL = apiOrigin;
+  const { api, readEvent } = await import("../native/mvp-api.ts");
+  const [host, guest] = await Promise.all([api.guest(randomUUID()), api.guest(randomUUID())]);
+  const room = await api.room(host);
+  assert.equal((await api.room(guest, room.code)).id, room.id);
+  const tickets = await Promise.all([api.ticket(host, room.id), api.ticket(guest, room.id)]);
+  const sockets = tickets.map(({ ticket }) => api.socket(ticket));
+  const latest = [];
+  const starts = [];
+  const send = (socket, type, extras = {}) => socket.send(JSON.stringify({ v: 1, type, battleId: room.id, ...extras }));
+  for (const [index, socket] of sockets.entries()) {
+    socket.onmessage = message => {
+      const event = readEvent(message.data, room.id);
+      if (!event) return;
+      latest[index] = event;
+      if (event.type === "battle.state" && event.payload.startsAt) {
+        starts[index] = performance.now() + Date.parse(event.payload.startsAt) - Date.parse(event.serverTime);
+      }
+    };
+  }
+  try {
+    await until(() => sockets.every((_, index) => latest[index]?.payload.players?.length === 2), "legacy subscription");
+    for (const socket of sockets) send(socket, "battle.ready");
+    await until(() => sockets.every((_, index) => latest[index]?.payload.phase === "active"), "legacy countdown");
+    for (let n = 1; n <= 27 && latest[0]?.type !== "battle.finished"; n++) {
+      send(sockets[0], "battle.strokes", {
+        id: randomUUID(), seq: n,
+        payload: { strokes: [{ n, elapsedMs: Math.max(0, Math.round(performance.now() - starts[0])), direction: n % 2 ? 1 : -1 }] },
+      });
+      await delay(205);
+    }
+    await until(() => sockets.every((_, index) => latest[index]?.type === "battle.finished"), "legacy final");
+    assert(sockets.every((_, index) => latest[index].payload.winnerId === host.userId));
+    console.log("legacy /v1/demo: OK");
+  } finally {
+    for (const socket of sockets) socket.close();
+  }
+}

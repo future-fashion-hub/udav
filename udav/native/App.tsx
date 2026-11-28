@@ -3,6 +3,7 @@ import { defaultProfile, profileAvatars, profileStatuses, profileStorageKey, rea
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame } from "./mini-battle";
 import { OnlineBattle, preloadOnlineGuest } from "./OnlineBattle";
+import { RealtimeOnline, realtimeEnabled, resumeNativeBattle } from "./RealtimeOnline";
 import { apiBase } from "./mvp-api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, Image, Pressable, ScrollView, TextInput, Modal, Keyboard, KeyboardAvoidingView, Platform, StatusBar, AppState, useWindowDimensions, StyleSheet } from "react-native";
@@ -35,7 +36,14 @@ function UdavApp() {
   const [miniGame, setMiniGame] = useState<MiniGame>("reaction");
   const [miniRound, setMiniRound] = useState(0);
   const [pickerOrigin, setPickerOrigin] = useState({ tab: "home", sheet: "challenge" });
-  useEffect(preloadOnlineGuest, []);
+  useEffect(() => {
+    if (realtimeEnabled) {
+      let mounted = true;
+      void resumeNativeBattle().then(restored => { if (restored && mounted) setOnline(true); });
+      return () => { mounted = false; };
+    }
+    preloadOnlineGuest();
+  }, []);
   const [achievement, setAchievement] = useState(0),
     [achievementBack, setAchievementBack] = useState("");
   function showAchievement(i: number, back = "") {
@@ -265,7 +273,9 @@ function UdavApp() {
       </>}
     </ScrollView>}
     {(tab !== "battle" || shakeFinished) && <Navigation tab={tab === "games" || tab === "mini" || shakeFinished ? "home" : tab} bottom={bottom} onChange={go} />}
-    {online && <OnlineBattle onClose={() => setOnline(false)} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />}
+    {online && (realtimeEnabled
+      ? <RealtimeOnline onClose={() => setOnline(false)} onNavigate={go} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />
+      : <OnlineBattle onClose={() => setOnline(false)} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />)}
     <Modal visible={!!sheet} transparent animationType="slide" statusBarTranslucent onRequestClose={() => openSheet("")}>
       <KeyboardAvoidingView style={v.overlay} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Закрыть окно" onPress={() => openSheet("")} />

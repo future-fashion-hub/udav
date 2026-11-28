@@ -10,6 +10,13 @@
         "buildType": "apk"
       }
     },
+    "online": {
+      "extends": "preview",
+      "env": {
+        "EXPO_PUBLIC_REALTIME_ENABLED": "1",
+        "EXPO_PUBLIC_API_URL": "https://udav.ugo.si"
+      }
+    },
     "production": {
       "android": {
         "buildType": "app-bundle"

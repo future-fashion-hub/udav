@@ -28,3 +28,5 @@ build-status.json
 **/*.log
 **/build-status.json
 **/apk-config-check.json
+/*.docx
+/*.pptx

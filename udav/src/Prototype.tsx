@@ -1,4 +1,5 @@
 import { BattleResult, GamePicker, MiniArena } from "./MiniGames";
+import { WebOnlineBattle, resumeWebBattle, webRealtimeEnabled } from "./WebOnlineBattle";
 import { defaultProfile, profileAvatars, profileStatuses, profileStorageKey, readProfile } from "../native/profile-options";
 import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame } from "../native/mini-battle";
 import { Icon } from "@mdi/react";
@@ -237,6 +238,13 @@ export default function Prototype() {
   const { name, bio, avatar, status } = profile;
   const [profileDraft, setProfileDraft] = useState(profile);
   const [inviteNotice, setInviteNotice] = useState("");
+  const [online, setOnline] = useState(false);
+  useEffect(() => {
+    if (!webRealtimeEnabled) return;
+    let mounted = true;
+    void resumeWebBattle().then(restored => { if (restored && mounted) setOnline(true); });
+    return () => { mounted = false; };
+  }, []);
   const inviteUrl = new URL(window.location.pathname, window.location.origin);
   const canInvite = !["localhost", "127.0.0.1", "[::1]"].includes(inviteUrl.hostname);
   const avatarArt = profileAvatars[avatar].art;
@@ -304,13 +312,13 @@ export default function Prototype() {
     done = useRef(false),
     progress = useRef(0);
   useEffect(() => {
-    if (sheet !== "edit" && keyboard.visible) keyboard.hide();
+    if (!online && sheet !== "edit" && keyboard.visible) keyboard.hide();
     const screen = shell.current?.closest("[data-phone-screen]");
     if (screen) {
       screen.scrollTop = 0;
       screen.scrollLeft = 0;
     }
-  }, [sheet, keyboard.visible]);
+  }, [sheet, keyboard.visible, online]);
   function go(t: string) {
     keyboard.hide();
     if (t !== "battle") { done.current = true; setPlaying(false); }
@@ -534,7 +542,10 @@ export default function Prototype() {
               </button>
               <button
                 className="image-button invite"
-                onClick={() => { setInviteNotice(""); setSheet("invite"); }}
+                onClick={() => {
+                  if (webRealtimeEnabled) setOnline(true);
+                  else { setInviteNotice(""); setSheet("invite"); }
+                }}
               >
                 <img src={a("invite-button")} alt="Пригласить друга" />
               </button>
@@ -682,6 +693,25 @@ export default function Prototype() {
         </main>
       </MobileScroll>
       {navigation}
+      {online && <WebOnlineBattle onClose={() => setOnline(false)}
+        header={(rating, exit) => <header className="inner-header battle-fixed-header">
+          <button aria-label="На главную" onClick={exit}><img src={a("logo")} alt="УДАВ" /></button>
+          <span className="score score-value">★ {rating.toLocaleString("ru")}</span>
+        </header>}
+        navigation={exit => <nav className="udav-nav" aria-label="Навигация">
+          <button aria-current="page" onClick={exit}><Icon path={mdiLightningBolt} size={1.125} aria-hidden="true" />Батлы</button>
+          <button onClick={() => { exit(); go("rank"); }}><Icon path={mdiTrophy} size={1.125} aria-hidden="true" />Рейтинг</button>
+          <button onClick={() => { exit(); go("profile"); }}><Icon path={mdiSnake} size={1.125} aria-hidden="true" />Профиль</button>
+        </nav>}
+        renderShake={(you, rival, exit) => <BattleFit><section className="battle-content">
+          <h1 className="battle-title"><ReferenceArt rect={[45, 15, 770, 316]} label="Тряси до победы" /></h1>
+          <div className="battle-arena">
+            <BattleDial value={you} label="Ты" avatar={avatarArt} />
+            <ReferenceArt className="battle-versus" rect={[210, 910, 198, 153]} label="Против" />
+            <BattleDial value={rival} label="Соперник" avatar="avatar-sasha" opponent />
+          </div>
+          <button className="battle-exit" onClick={exit}>Выйти из батла</button>
+        </section></BattleFit>} />}
       <BottomSheet
         snap={sheet === "achievements" ? 0.88 : 0.82}
         open={!!sheet}

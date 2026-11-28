@@ -1088,6 +1088,13 @@ p {
 .mini-header { width: min(calc(100% - 40px), 360px); margin: 0 auto; }
 .mini-header .art-header > img { display: block; width: 100%; height: auto; }
 .mini-stage-host { flex: 1; min-height: 0; display: grid; place-items: start center; }
+.udav-online { position: absolute; inset: 0; z-index: 5; background: #fffaf2; border-radius: inherit; overflow: hidden; }
+.udav-online .mini-page .battle-fixed-header { width: calc(100% - 40px); align-self: center; }
+.udav-online .online-status { margin: 0 20px 8px; text-align: center; }
+.udav-sheet-body .online-games { display: flex; flex-wrap: wrap; gap: 8px; }
+.udav-sheet-body .online-games button { width: auto; flex: 1 0 auto; margin: 0; }
+.udav-sheet-body.online-lobby { padding-bottom: 12px; }
+.udav-sheet-body.online-lobby > input { margin-top: 8px; }
 .mini-stage { position: relative; }
 .mini-layer { position: absolute; display: block; }
 .mini-sprite { position: absolute; inset: 0; background-repeat: no-repeat; pointer-events: none; }

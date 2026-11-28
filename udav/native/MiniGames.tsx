@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AppState, Image, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import { ComicButton, body, display, ink, lime, paper } from "./Visual";
-import { createMiniBattle, formatBattleDelta, games, initialMiniState, miniStatus, type Game, type MiniGame } from "./mini-battle";
+import { createMiniBattle, formatBattleDelta, games, initialMiniState, localBattlePoints, miniStatus, type Game, type MiniGame, type MiniState } from "./mini-battle";
 
 import { arenaArt, fitMiniStage, miniStatusSize, pickerArt, resultArt, sourceHeight, sourceWidth, stageHeights, stageTop, type ArtPage, type Rect } from "./mini-art";
 
@@ -83,12 +83,22 @@ export function MiniArena({ game, opponent, onFinish, onReplay, onExit, delta }:
     if (state.won !== null) onFinish(state.won);
   }, [state.won, onFinish]);
 
-  const finished = state.phase === "finished" || state.phase === "canceled";
-  const reaction = game === "reaction";
   if (state.won !== null) return <BattleResult game={game} won={state.won} delta={delta} opponent={opponent}
     score={`${state.you} : ${state.rival}`} onReplay={onReplay} onBack={onExit} />;
+  return <MiniArenaView game={game} opponent={opponent} state={state} onPress={value => match.current?.press(value)}
+    onReplay={onReplay} onExit={onExit} />;
+}
+
+export function MiniArenaView({ game, opponent, state, onPress, onReplay, onExit, controlsDisabled = false, remaining, roundScore }: {
+  game: MiniGame; opponent: string; state: MiniState; controlsDisabled?: boolean; remaining?: number; roundScore?: boolean;
+  onPress: (value?: number) => void; onReplay: () => void; onExit: () => void;
+}) {
+  const reaction = game === "reaction";
+  const finished = state.phase === "finished" || state.phase === "canceled";
   const art = arenaArt[game];
-  const status = miniStatus(game, state);
+  const label = miniStatus(game, state) || "Раунд завершён";
+  const status = [label, roundScore && !reaction ? `${state.you}:${state.rival}` : "", remaining === undefined ? "" : `${remaining} с`]
+    .filter(Boolean).join(" · ");
   const exactStatus = reaction ? status === "Раунд 1 из 3" : status === "Твой ход";
   return <Stage page={game}>{(place, scale) => <>
     <Artwork page={game} rect={art.youAvatar} place={place} scale={scale} />
@@ -115,9 +125,9 @@ export function MiniArena({ game, opponent, onFinish, onReplay, onExit, delta }:
       {state.won !== null && <Text style={s.description}>{state.you} : {state.rival}</Text>}
       <ComicButton onPress={onReplay}>Ещё раз!</ComicButton>
     </View> : reaction ? <Pressable
-      accessibilityRole="button" accessibilityLabel={state.phase === "signal" ? "ЖМИ!" : "ЖДИ"} disabled={state.phase === "round"}
-      onPressIn={() => match.current?.press()} accessibilityActions={[{ name: "activate" }]}
-      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") match.current?.press(); }}
+      accessibilityRole="button" accessibilityLabel={state.phase === "signal" ? "ЖМИ!" : "ЖДИ"} disabled={controlsDisabled || state.phase === "round"}
+      onPressIn={() => onPress()} accessibilityActions={[{ name: "activate" }]}
+      onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") onPress(); }}
       style={({ pressed }) => [state.phase === "signal" ? place(arenaArt.reaction.target) : [
         place([162, 807, 526, 526]), s.pill,
         { backgroundColor: "#ead8f5", borderRadius: 263 * scale, borderWidth: 11 * scale, boxShadow: `0 ${32 * scale}px 0 #15110e` },
@@ -128,7 +138,7 @@ export function MiniArena({ game, opponent, onFinish, onReplay, onExit, delta }:
       const number = index + 1;
       const lit = state.lit === number;
       return <Pressable key={number} accessibilityRole="button" accessibilityLabel={String(number)}
-        accessibilityState={{ selected: lit }} disabled={state.phase !== "input"} onPress={() => match.current?.press(number)}
+        accessibilityState={{ selected: lit }} disabled={controlsDisabled || state.phase !== "input"} onPress={() => onPress(number)}
         style={({ pressed }) => [place(rect), pressed && s.pressed, lit && [s.lit, { borderRadius: 53 * scale }]]}>
         {lit ? <Text allowFontScaling={false} style={[s.label, s.litNumber, { fontSize: 167 * scale }]}>{number}</Text>
           : <Sprite page="memory" rect={rect} scale={scale} />}
@@ -149,23 +159,25 @@ function Score({ name, value, rect, place, scale }: {
   ]}><Text allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit style={[s.label, { fontSize: (typeof value === "number" ? 39 : 33) * scale }]}>{value}</Text></View>;
 }
 
-export function BattleResult({ game, won, delta, opponent, score, onReplay, onBack }: {
+export function BattleResult({ game, won, delta, opponent, score, onReplay, onBack, outcome }: {
   game: Game; won: boolean; delta: number; opponent: string; score: string;
+  outcome?: "win" | "draw" | "canceled";
   onReplay: () => void; onBack: () => void;
 }) {
   const mode = games.find(item => item.id === game)?.name;
+  const headline = outcome === "draw" ? "Ничья!" : outcome === "canceled" ? "Батл отменён" : won ? "Победа!" : "Поражение";
   return <Stage page="result">{(place, scale) => <>
-    <View accessible accessibilityRole="header" accessibilityLabel={won ? "Победа!" : "Поражение"}
+    <View accessible accessibilityRole="header" accessibilityLabel={headline}
       style={[place(resultArt.headingPosition), s.center]}>
       {won ? <Sprite page="result" rect={resultArt.heading} scale={scale} />
-        : <Text allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit style={[s.label, { fontSize: 91 * scale }]}>Поражение</Text>}
+        : <Text allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit style={[s.label, { fontSize: 91 * scale }]}>{headline}</Text>}
     </View>
     <View style={[place(resultArt.mode), s.pill, { backgroundColor: paper,
       borderWidth: 6 * scale, borderRadius: 55 * scale, boxShadow: `0 ${8 * scale}px 0 #15110e`, zIndex: 1 }]}>
       <Text allowFontScaling={false} numberOfLines={1} adjustsFontSizeToFit style={[s.label, { fontSize: 49 * scale }]}>{mode}</Text>
     </View>
     <View accessible accessibilityLabel={`${formatBattleDelta(delta)} очков`} style={[place(resultArt.burst), s.center]}>
-      {won ? <Sprite page="result" rect={resultArt.burst} scale={scale} /> : <>
+      {won && delta === localBattlePoints ? <Sprite page="result" rect={resultArt.burst} scale={scale} /> : <>
         <Image accessible={false} fadeDuration={0} resizeMode="contain" source={require("./assets/udav/mini-defeat.png")}
           style={{ position: "absolute", width: "100%", height: "100%" }} />
         <Text allowFontScaling={false} style={[s.label, { fontSize: 206 * scale, lineHeight: 220 * scale }]}>{formatBattleDelta(delta)}</Text>

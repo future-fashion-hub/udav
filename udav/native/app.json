@@ -2,7 +2,7 @@
   "expo": {
     "name": "УДАВ",
     "slug": "udav",
-    "version": "1.0.2",
+    "version": "1.0.4",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -17,7 +17,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.udav.app",
-      "versionCode": 3
+      "versionCode": 5
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -29,7 +29,8 @@
         {
           "motionPermission": "Разрешите УДАВ использовать движения телефона для батлов."
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "owner": "danila22811s-team",
     "extra": {

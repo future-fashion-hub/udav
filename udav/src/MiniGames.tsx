@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { createMiniBattle, formatBattleDelta, games, initialMiniState, miniStatus, type Game, type MiniGame } from "../native/mini-battle";
+import { createMiniBattle, formatBattleDelta, games, initialMiniState, localBattlePoints, miniStatus, type Game, type MiniGame, type MiniState } from "../native/mini-battle";
 
 import { arenaArt, fitMiniStage, miniStatusSize, pickerArt, resultArt, sourceHeight, sourceWidth, stageHeights, stageTop, type ArtPage, type Rect } from "../native/mini-art";
 
@@ -82,12 +82,22 @@ export function MiniArena({ game, opponent, onFinish, onReplay, onExit, delta }:
     if (state.won !== null) onFinish(state.won);
   }, [state.won, onFinish]);
 
-  const reaction = game === "reaction";
-  const finished = state.phase === "finished" || state.phase === "canceled";
   if (state.won !== null) return <BattleResult game={game} won={state.won} delta={delta} opponent={opponent}
     score={`${state.you} : ${state.rival}`} onReplay={onReplay} onBack={onExit} />;
+  return <MiniArenaView game={game} opponent={opponent} state={state} onPress={value => match.current?.press(value)}
+    onReplay={onReplay} onExit={onExit} />;
+}
+
+export function MiniArenaView({ game, opponent, state, onPress, onReplay, onExit, controlsDisabled = false, remaining, roundScore }: {
+  game: MiniGame; opponent: string; state: MiniState; controlsDisabled?: boolean; remaining?: number; roundScore?: boolean;
+  onPress: (value?: number) => void; onReplay: () => void; onExit: () => void;
+}) {
+  const reaction = game === "reaction";
+  const finished = state.phase === "finished" || state.phase === "canceled";
   const art = arenaArt[game];
-  const status = miniStatus(game, state);
+  const label = miniStatus(game, state) || "Раунд завершён";
+  const status = [label, roundScore && !reaction ? `${state.you}:${state.rival}` : "", remaining === undefined ? "" : `${remaining} с`]
+    .filter(Boolean).join(" · ");
   const exactStatus = reaction ? status === "Раунд 1 из 3" : status === "Твой ход";
   return <Stage page={game}>{(place, scale) => <>
     <Artwork page={game} rect={art.youAvatar} place={place} scale={scale} />
@@ -117,9 +127,9 @@ export function MiniArena({ game, opponent, onFinish, onReplay, onExit, delta }:
       style={state.phase === "signal" ? place(arenaArt.reaction.target) : {
         ...place([162, 807, 526, 526]), fontSize: 126 * scale, borderWidth: 11 * scale, boxShadow: `0 ${32 * scale}px 0 #15110e`,
       }}
-      disabled={state.phase === "round"}
-      onPointerDown={event => { if (event.isPrimary && event.button === 0) match.current?.press(); }}
-      onClick={event => { if (event.detail === 0) match.current?.press(); }}>
+      disabled={controlsDisabled || state.phase === "round"}
+      onPointerDown={event => { if (event.isPrimary && event.button === 0) onPress(); }}
+      onClick={event => { if (event.detail === 0) onPress(); }}>
       {state.phase === "signal" ? <Sprite page="reaction" rect={arenaArt.reaction.target} scale={scale} /> : "ЖДИ"}
     </button> : arenaArt.memory.pads.map((rect, index) => {
       const number = index + 1;
@@ -127,7 +137,7 @@ export function MiniArena({ game, opponent, onFinish, onReplay, onExit, delta }:
       return <button key={number} aria-label={String(number)} aria-current={lit ? "true" : undefined}
         className={`mini-layer mini-art-button mini-pad-sprite ${lit ? "is-lit" : ""}`}
         style={lit ? { ...place(rect), borderRadius: 53 * scale, fontSize: 167 * scale } : place(rect)}
-        disabled={state.phase !== "input"} onClick={() => match.current?.press(number)}>
+        disabled={controlsDisabled || state.phase !== "input"} onClick={() => onPress(number)}>
         {lit ? number : <Sprite page="memory" rect={rect} scale={scale} />}
       </button>;
     })}
@@ -146,12 +156,13 @@ function Score({ name, value, rect, place, scale }: {
   }}>{value}</span>;
 }
 
-export function BattleResult({ game, won, delta, opponent, score, onReplay, onBack }: {
+export function BattleResult({ game, won, delta, opponent, score, onReplay, onBack, outcome }: {
   game: Game; won: boolean; delta: number; opponent: string; score: string;
+  outcome?: "win" | "draw" | "canceled";
   onReplay: () => void; onBack: () => void;
 }) {
   const mode = games.find(item => item.id === game)?.name;
-  const headline = won ? "Победа!" : "Поражение";
+  const headline = outcome === "draw" ? "Ничья!" : outcome === "canceled" ? "Батл отменён" : won ? "Победа!" : "Поражение";
   const reward = `${formatBattleDelta(delta)} очков`;
   return <Stage page="result">{(place, scale) => <>
     <div role="heading" aria-level={1} aria-label={headline} className="mini-layer mini-result-type"
@@ -161,7 +172,7 @@ export function BattleResult({ game, won, delta, opponent, score, onReplay, onBa
     <div className="mini-layer mini-live-status" style={{ ...place(resultArt.mode), fontSize: 49 * scale,
       borderWidth: 6 * scale, boxShadow: `0 ${8 * scale}px 0 #15110e`, zIndex: 1 }}>{mode}</div>
     <div aria-label={reward} className="mini-layer mini-result-type" style={place(resultArt.burst)}>
-      {won ? <Sprite page="result" rect={resultArt.burst} scale={scale} /> : <>
+      {won && delta === localBattlePoints ? <Sprite page="result" rect={resultArt.burst} scale={scale} /> : <>
         <img className="mini-result-burst" src="/assets/udav/mini-defeat.png" alt="" />
         <div className="mini-result-delta" style={{ fontSize: 206 * scale }}>{formatBattleDelta(delta)}
           <small style={{ fontSize: 77 * scale }}>очков</small>
