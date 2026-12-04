@@ -5,6 +5,8 @@ import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame }
 import { OnlineBattle, preloadOnlineGuest } from "./OnlineBattle";
 import { RealtimeOnline, nativeGuestAccount, realtimeEnabled, resumeNativeBattle } from "./RealtimeOnline";
 import { useGuestAccount } from "./use-guest-account";
+import { useAvatarPhoto } from "./use-avatar-photo";
+import { saveOnlineProfile } from "./profile-upload";
 import { apiBase } from "./mvp-api";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { View, Text, Image, Pressable, ScrollView, TextInput, Modal, Keyboard, KeyboardAvoidingView, Platform, StatusBar, AppState, useWindowDimensions, StyleSheet } from "react-native";
@@ -92,10 +94,10 @@ function UdavApp() {
   const [battleOpponent, setBattleOpponent] = useState("Саша");
   const starting = useRef(false);
   const [pinNotice, setPinNotice] = useState("");
-  const [profile, setProfile] = useState(defaultProfile);
+  const [profile, setProfile] = useState<ProfileSettings>(defaultProfile);
   const { name, bio, avatar, status } = profile;
   const [profileDraft, setProfileDraft] = useState(profile);
-  const [registrationDraft, setRegistrationDraft] = useState(initialProfileRegistration);
+  const [registrationDraft, setRegistrationDraft] = useState<ProfileSettings>(initialProfileRegistration);
   const [profileLoaded, setProfileLoaded] = useState(false);
   useEffect(() => {
     let mounted = true;
@@ -111,11 +113,30 @@ function UdavApp() {
     return () => { mounted = false; };
   }, []);
   const avatarSources = [images.me, stickers[0], stickers[1]];
-  const avatarSource = avatarSources[avatar];
+  const avatarSource = profile.avatarUrl ? { uri: profile.avatarUrl } : avatarSources[avatar];
+  const avatarPhoto = useAvatarPhoto();
   function saveProfile(draft: ProfileSettings) {
     const saved = { ...draft, name: draft.name.trim() };
     setProfile(saved);
+    setRegistrationDraft(saved);
     void AsyncStorage.setItem(profileStorageKey, JSON.stringify(saved)).catch(() => {});
+  }
+
+  async function submitProfile(draft: ProfileSettings, previous?: ProfileSettings) {
+    if (!realtimeEnabled) { saveProfile(draft); return true; }
+    return guest.submit(async () => {
+      const { settings, identity } = await saveOnlineProfile(nativeGuestAccount.api, draft, previous, avatarPhoto.photo);
+      saveProfile(settings);
+      avatarPhoto.clear();
+      return identity;
+    });
+  }
+
+  function dismissGuest() {
+    if (guest.busy) return;
+    Keyboard.dismiss();
+    avatarPhoto.clear();
+    guest.dismiss();
   }
 
   function profileFields(draft: ProfileSettings, update: (next: ProfileSettings) => void, disabled = false) {
@@ -129,12 +150,21 @@ function UdavApp() {
       <Text style={v.label}>Аватар</Text>
       <View style={{ flexDirection: "row", gap: 8 }}>
         {profileAvatars.map((option, index) => <Pressable key={option.art} accessibilityRole="button"
-          accessibilityLabel={option.label} accessibilityState={{ selected: draft.avatar === index, disabled }} disabled={disabled}
-          onPress={() => update({ ...draft, avatar: index })}
-          style={[profileChoiceStyles.choice, profileChoiceStyles.avatar, draft.avatar === index && profileChoiceStyles.selected]}>
+          accessibilityLabel={option.label} accessibilityState={{ selected: !avatarPhoto.photo && !draft.avatarUrl && draft.avatar === index, disabled }} disabled={disabled}
+          onPress={() => { Keyboard.dismiss(); avatarPhoto.clear(); update({ ...draft, avatar: index, avatarAssetId: option.assetId, avatarUrl: undefined }); }}
+          style={[profileChoiceStyles.choice, profileChoiceStyles.avatar, !avatarPhoto.photo && !draft.avatarUrl && draft.avatar === index && profileChoiceStyles.selected]}>
           <Image source={avatarSources[index]} style={{ width: 48, height: 48, borderRadius: 24 }} />
         </Pressable>)}
       </View>
+      {realtimeEnabled && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8 }}>
+        {(avatarPhoto.photo || draft.avatarUrl) && <Image accessibilityLabel="Предпросмотр фото"
+          source={{ uri: avatarPhoto.photo?.preview ?? draft.avatarUrl }} style={{ width: 48, height: 48, borderRadius: 24 }} />}
+        <Pressable accessibilityRole="button" style={profileChoiceStyles.choice} disabled={disabled || avatarPhoto.picking}
+          onPress={() => { Keyboard.dismiss(); void avatarPhoto.pick(); }}><Text style={v.scoreText}>{avatarPhoto.picking ? "Открываем фото…" : "Выбрать фото"}</Text></Pressable>
+        {(avatarPhoto.photo || draft.avatarUrl) && <Pressable accessibilityRole="button" style={profileChoiceStyles.choice} disabled={disabled}
+          onPress={() => { avatarPhoto.clear(); update({ ...draft, avatar: 0, avatarAssetId: null, avatarUrl: undefined }); }}><Text style={v.scoreText}>Сбросить фото</Text></Pressable>}
+      </View>}
+      {!!avatarPhoto.error && <Text style={guestStyles.error} accessibilityLiveRegion="polite">{avatarPhoto.error}</Text>}
       <Text style={v.label}>Статус</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {profileStatuses.map((option, index) => <Pressable key={option} accessibilityRole="button"
@@ -251,9 +281,11 @@ function UdavApp() {
   }
   function go(next: string) { Keyboard.dismiss(); if (next !== "battle") { done.current = true; setPlaying(false); } setTab(next); }
   function openSheet(next: string) {
+    if (sheet === "edit" && guest.busy) return;
     Keyboard.dismiss();
     if (apiBase && next === "invite") { setOnline(true); return; }
-    if (next === "edit") setProfileDraft({ name, bio, avatar, status });
+    if (next === "edit" || sheet === "edit") { avatarPhoto.clear(); guest.clearError(); }
+    if (next === "edit") setProfileDraft(profile);
     setPinNotice(""); setSheet(next);
   }
   function showGames() {
@@ -302,7 +334,7 @@ function UdavApp() {
         : <MiniArena key={miniRound} game={miniGame} delta={lastDelta} opponent={battleOpponent} onFinish={finishMini} onReplay={() => startMini(miniGame)} onExit={() => go("games")} />}
     </View> : tab === "battle" ? <View style={{ flex: 1, paddingTop: top, paddingHorizontal: 20, paddingBottom: bottom + 8 }}>
       <View style={{ height: 62, marginBottom: 8 }}><Header points={points} onHome={() => go("home")} onRank={() => go("rank")} /></View>
-      <BattleScreen width={width - 40} you={you} rival={rival} opponent={battleOpponent} result={result} paused={!sensor} onReplay={start} onHistory={() => exitBattle("profile")} onExit={() => exitBattle()} />
+      <BattleScreen width={width - 40} you={you} rival={rival} opponent={battleOpponent} avatar={avatarSource} result={result} paused={!sensor} onReplay={start} onHistory={() => exitBattle("profile")} onExit={() => exitBattle()} />
     </View> : <ScrollView key={tab} contentContainerStyle={[v.content, { paddingTop: top }]}>
       <Header points={points} onHome={() => go("home")} onRank={() => go("rank")} />
       {tab === "rank" && <>
@@ -334,9 +366,9 @@ function UdavApp() {
       ? <RealtimeOnline onClose={() => setOnline(false)} onNavigate={go} avatar={avatarSource} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />
       : <OnlineBattle onClose={() => setOnline(false)} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />)}
     {realtimeEnabled && guest.visible && !online && !sheet && (tab === "home" || tab === "profile") &&
-      <Modal visible transparent animationType="slide" onRequestClose={guest.dismiss}>
+      <Modal visible transparent animationType="slide" onRequestClose={dismissGuest}>
         <KeyboardAvoidingView style={v.overlay} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={guest.dismiss} accessibilityLabel="Закрыть окно" />
+          <Pressable style={StyleSheet.absoluteFill} onPress={dismissGuest} accessibilityLabel="Закрыть окно" />
           <View style={[v.sheet, { maxHeight: viewportHeight * .8, paddingBottom: bottom }]} accessibilityViewIsModal>
             <View style={v.handleZone}><View style={v.handle} /></View>
             <Text style={v.sheetTitle} accessibilityRole="header">{guest.known ? "Твой аккаунт в УДАВ" : "Создай профиль"}</Text>
@@ -345,15 +377,14 @@ function UdavApp() {
                 : profileFields(registrationDraft, setRegistrationDraft, guest.busy)}
               <View style={guestStyles.content}>
               {!!guest.error && <Text style={guestStyles.error} accessibilityLiveRegion="polite">{guest.error}</Text>}
-              <ComicButton disabled={guest.busy || (!guest.known && !registrationDraft.name.trim())} style={guestStyles.button} onPress={() => {
+              <ComicButton disabled={guest.busy || avatarPhoto.picking || (!guest.known && !registrationDraft.name.trim())} style={guestStyles.button} onPress={() => {
                 Keyboard.dismiss();
-                void guest.submit().then(success => {
+                void (guest.known ? guest.submit() : submitProfile(registrationDraft)).then(success => {
                   if (!success) return;
-                  if (!guest.known) saveProfile(registrationDraft);
                   go("profile");
                 });
               }}>{guest.busy ? "Подключаем…" : guest.known ? "Открыть аккаунт" : "Создать профиль"}</ComicButton>
-              <ComicButton outline disabled={guest.busy} style={guestStyles.button} onPress={guest.dismiss}>Позже</ComicButton>
+              <ComicButton outline disabled={guest.busy} style={guestStyles.button} onPress={dismissGuest}>Позже</ComicButton>
             </View></SheetBody>
           </View>
         </KeyboardAvoidingView>
@@ -372,12 +403,12 @@ function UdavApp() {
             {sheet === "achievement" && <><DetailArt source={stickers[achievement]} /><Text style={v.detailTitle}>{achievements[achievement].name}</Text><Text style={[v.body, { textAlign: "center" }]}>{achievements[achievement].desc}</Text>{achievementBack !== "challenge" && <><Text style={v.notice}>{pinNotice}</Text><ComicButton onPress={toggleAchievement}>{pins.includes(achievement) ? "Снять с витрины" : "Выставить на витрину"}</ComicButton></>}<ComicButton outline style={{ backgroundColor: "#f1e7db" }} onPress={() => openSheet(achievementBack)}>Назад</ComicButton></>}
             {sheet === "invite" && <Text style={v.note}>Приглашения по коду доступны после подключения к серверу.</Text>}
             {sheet === "edit" && <>
-              {profileFields(profileDraft, setProfileDraft)}
-              <ComicButton disabled={!profileDraft.name.trim()} onPress={() => {
-                saveProfile(profileDraft);
-                setRegistrationDraft(profileDraft);
-                openSheet("");
-              }}>Сохранить</ComicButton>
+              {profileFields(profileDraft, setProfileDraft, guest.busy)}
+              {!!guest.error && <Text style={guestStyles.error} accessibilityLiveRegion="polite">{guest.error}</Text>}
+              <ComicButton disabled={guest.busy || avatarPhoto.picking || !profileDraft.name.trim()} onPress={() => {
+                Keyboard.dismiss();
+                void submitProfile(profileDraft, profile).then(success => { if (success) setSheet(""); });
+              }}>{guest.busy ? "Сохраняем…" : "Сохранить"}</ComicButton>
             </>}
           </SheetBody>}
         </View>

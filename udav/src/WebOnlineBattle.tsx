@@ -14,6 +14,8 @@ import {
   webBattleSizes, type BattlePreview, type WebBattleSize,
 } from "./WebBattlePreview";
 import { startBotGame, type BotGameState } from "./web-bot-game";
+import { roomQr } from "../native/room-qr";
+import { RoomQrScanner } from "./RoomQrScanner";
 import "./online-battle.css";
 
 export const webRealtimeEnabled = import.meta.env.VITE_REALTIME_ENABLED !== "0";
@@ -40,6 +42,7 @@ const api = createRealtimeApi({
 const match = new RealtimeBattle(api, webStorage("udav.realtime.match.v1"));
 const accountDismissalKey = "udav.guest-welcome.dismissed";
 export const webGuestAccount = {
+  api,
   hasSavedSession: api.hasSavedSession,
   profile: api.profile,
   async wasDismissed() { return localStorage.getItem(accountDismissalKey) === "1"; },
@@ -92,6 +95,8 @@ export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelH
   const [capacity, setCapacity] = useState<WebBattleSize>(2);
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [codeNotice, setCodeNotice] = useState("");
   const [sensorBusy, setSensorBusy] = useState(false);
   const keyboard = useKeyboard();
@@ -138,7 +143,15 @@ export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelH
   function changeStep(next: Step) {
     keyboard.hide();
     match.setError("");
+    setScanning(false);
     setStep(next);
+  }
+
+  function joinRoom(roomCode: string) {
+    keyboard.hide();
+    setScanning(false);
+    setCode(roomCode);
+    void match.join(roomCode);
   }
 
   async function ready() {
@@ -254,6 +267,7 @@ export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelH
 
   const title = step === "create" ? "Выбери игру" : step === "join" ? "Войти по коду" : "Батл с друзьями";
   const inLobby = !practice && !!view.room && !view.active && !view.result;
+  const qr = inLobby && showCode && showQr && view.room ? roomQr(view.room.code) : undefined;
   return <>
     {previewTools}
     {view.room && <div className="udav-online">
@@ -263,11 +277,11 @@ export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelH
         {view.active ? <OnlineArena view={view} avatar={avatar} onPress={press} onExit={exitArena} onShake={shakeWithBots} />
           : view.result ? <OnlineResults view={view} avatar={avatar} onReplay={() => chooseAfterResult(true)} onChoose={() => chooseAfterResult(false)} />
             : <OnlineLobby view={view} avatar={avatar} sensorBusy={sensorBusy} onReady={() => void ready()}
-              onCode={practice ? undefined : () => { setCodeNotice(""); setShowCode(true); }} onReconnect={match.reconnectNow} />}
+              onCode={practice ? undefined : () => { setCodeNotice(""); setShowQr(false); setShowCode(true); }} onReconnect={match.reconnectNow} />}
       </main>
       {view.result && navigation(close)}
     </div>}
-    <BottomSheet open={!view.room} title={title} snap={step === "create" ? .75 : .43}
+    <BottomSheet open={!view.room} title={title} snap={step === "create" || scanning ? .75 : step === "join" ? .52 : .43}
       onOpenChange={open => { if (!open && !view.busy) close(); }}>
       <div className="online-sheet-body" data-step={step}>
         {step !== "choice" && <button className="online-sheet-back" aria-label="Назад" disabled={view.busy} onClick={() => changeStep("choice")}>
@@ -293,10 +307,9 @@ export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelH
           {view.busy && <p className="online-note" role="status">Создаём комнату…</p>}
           {!view.busy && !previewMode && capacity > 2 && !(groupRounds && capacity === 4)
             && <p className="online-note">«Реакция» и «Память» на {capacity} игроков откроются в веб-превью.</p>}
-        </> : <form className="online-join-form" onSubmit={event => {
+        </> : scanning && !view.room ? <RoomQrScanner onCode={joinRoom} onClose={() => setScanning(false)} /> : <form className="online-join-form" onSubmit={event => {
           event.preventDefault();
-          keyboard.hide();
-          void match.join(code);
+          if (code.length === 6) joinRoom(code);
         }}>
           <label className="online-code-input">
             <span className="online-code-cells" aria-hidden="true">
@@ -306,14 +319,20 @@ export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelH
               value={code} disabled={view.busy} onChange={event => { setCode(normalizeRoomCode(event.target.value)); match.setError(""); }} />
           </label>
           <button className="online-button" disabled={view.busy || code.length !== 6}>{view.busy ? "Подключаем…" : "Войти в комнату"}</button>
+          <button className="online-button is-outline" type="button" disabled={view.busy} onClick={() => {
+            keyboard.hide(); match.setError(""); setScanning(true);
+          }}>Сканировать QR</button>
         </form>}
         {!!view.error && <p className="online-note" role="alert">{view.error}</p>}
       </div>
     </BottomSheet>
-    <BottomSheet open={inLobby && showCode} title="Код комнаты" snap={.43} onOpenChange={open => setShowCode(open)}>
+    <BottomSheet open={inLobby && showCode} title="Код комнаты" snap={showQr ? .66 : .50} onOpenChange={open => setShowCode(open)}>
       <div className="online-sheet-body">
         <OnlineWave />
-        <p className="online-code-value">{view.room?.code}</p>
+        {qr ? <svg className="online-room-qr" viewBox={`0 0 ${qr.size} ${qr.size}`} role="img" aria-label={`QR-код комнаты ${view.room?.code}`} shapeRendering="crispEdges">
+          <path fill="black" d={qr.path} />
+        </svg> : <p className="online-code-value">{view.room?.code}</p>}
+        <button className="online-button is-outline" type="button" onClick={() => setShowQr(value => !value)}>{showQr ? "Показать код" : "Показать QR"}</button>
         <div className="online-code-actions">
           <button className="online-button is-outline" onClick={() => void copyCode()}><Icon path={mdiContentCopy} size={.9} aria-hidden="true" />Скопировать код</button>
           <button className="online-button" onClick={() => void shareCode()}><Icon path={mdiShareVariant} size={.9} aria-hidden="true" />Поделиться</button>

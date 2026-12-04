@@ -36,7 +36,8 @@ export function onlinePlayers(room: Room, players: Player[], self: Identity | un
     const name = (final?.name ?? player?.name)?.trim();
     return {
       userId, connected: false, ready: false, ...player, local, seat,
-      avatarUrl: final?.avatarUrl ?? player?.avatarUrl, eliminated: final?.eliminated ?? player?.eliminated,
+      avatarUrl: final?.avatarUrl ?? player?.avatarUrl, avatarAssetId: final?.avatarAssetId ?? player?.avatarAssetId,
+      eliminated: final?.eliminated ?? player?.eliminated,
       creator: userId === room.playerIds[0], label: local ? "Ты" : name || `Игрок ${seat + 1}`,
       initial: local ? "Я" : Array.from(name || "")[0]?.toUpperCase() ?? String(seat + 1),
     };

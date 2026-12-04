@@ -5,6 +5,8 @@ import * as Clipboard from "expo-clipboard";
 import { randomUUID } from "expo-crypto";
 import { deleteItemAsync, getItemAsync, setItemAsync } from "expo-secure-store";
 import { DeviceMotion } from "expo-sensors";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import Svg, { Path } from "react-native-svg";
 import { BattleScreen } from "./BattleScreen";
 import { BattleResult, MiniArenaView } from "./MiniGames";
 import { onlineIcons } from "./icons";
@@ -13,6 +15,7 @@ import { ActionButton, NativeArena, NativeLobby, NativeOnlineHeader, NativeResul
 import { defaultRoomCapacity, invitationMessage, normalizeRoomCode, onlineInk, onlineLilac, onlineLime, onlinePaper } from "./online-presentation";
 import { createRealtimeApi, type Storage } from "./realtime-api";
 import { RealtimeBattle } from "./realtime-battle";
+import { roomQr, scannedRoomCode } from "./room-qr";
 import { onlineMotion, useRealtimeBattle } from "./use-realtime-battle";
 import { ComicButton, Header, Navigation, SheetBody, body, bodyBold, display, v } from "./Visual";
 
@@ -33,6 +36,7 @@ const match = new RealtimeBattle(api, {
 });
 const accountDismissalKey = `udav.guest-welcome.dismissed:${origin}`;
 export const nativeGuestAccount = {
+  api,
   hasSavedSession: api.hasSavedSession,
   profile: api.profile,
   async wasDismissed() { return await AsyncStorage.getItem(accountDismissalKey) === "1"; },
@@ -53,6 +57,12 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
   const [capacity, setCapacity] = useState(() => defaultRoomCapacity("reaction", groupRounds));
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanNotice, setScanNotice] = useState("");
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
+  const [cameraPermission, requestCamera] = useCameraPermissions();
+  const scanOpen = useRef(false);
   const [codeNotice, setCodeNotice] = useState("");
   const [sensorBusy, setSensorBusy] = useState(false);
   const shake = view.room?.game === "shake";
@@ -60,7 +70,10 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
 
   useEffect(() => {
     match.setForeground(AppState.currentState === "active");
-    const subscription = AppState.addEventListener("change", state => match.setForeground(state === "active"));
+    const subscription = AppState.addEventListener("change", state => {
+      match.setForeground(state === "active");
+      setForeground(state === "active");
+    });
     return () => subscription.remove();
   }, []);
 
@@ -77,6 +90,7 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
 
   function close() {
     Keyboard.dismiss();
+    stopScanner();
     match.leave();
     onClose();
   }
@@ -88,6 +102,7 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
 
   function changeStep(next: Step) {
     Keyboard.dismiss();
+    stopScanner();
     match.setError("");
     setStep(next);
   }
@@ -130,10 +145,30 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
     if (replay) void match.create(previous.game, view.capacity);
   }
 
-  function join() {
-    if (code.length !== 6) return;
+  function joinRoom(roomCode: string) {
+    if (roomCode.length !== 6 || view.busy) return;
     Keyboard.dismiss();
-    void match.join(code);
+    stopScanner();
+    setCode(roomCode);
+    void match.join(roomCode);
+  }
+
+  function stopScanner() {
+    scanOpen.current = false;
+    setScanning(false);
+    setScanNotice("");
+  }
+
+  async function startScanner() {
+    Keyboard.dismiss();
+    match.setError("");
+    setScanNotice("");
+    scanOpen.current = true;
+    setScanning(true);
+    try {
+      const permission = cameraPermission?.granted ? cameraPermission : await requestCamera();
+      if (scanOpen.current && !permission.granted) setScanNotice("Разреши доступ к камере в настройках или введи код вручную.");
+    } catch { if (scanOpen.current) setScanNotice("Камера недоступна. Введи код вручную."); }
   }
 
   if (view.room && view.duel) {
@@ -147,7 +182,7 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
           {(!view.connected && !view.result || !!view.error) && <Text accessibilityLiveRegion="polite" style={v.note}>{view.error || duel.lobbyStatus}</Text>}
           {view.result && view.final ? <BattleResult game={mode} won={view.final.won} delta={view.final.delta} score={duel.score}
             outcome={view.result.outcome} opponent="Соперник" onReplay={replay} onBack={close} />
-            : mode === "shake" ? <BattleScreen width={width - 40} you={view.you?.progress ?? 0} rival={duel.rival?.progress ?? 0}
+            : mode === "shake" ? <BattleScreen width={width - 40} you={view.you?.progress ?? 0} rival={duel.rival?.progress ?? 0} avatar={avatar}
               opponent="Соперник" paused={false} result={null} onExit={close} onReplay={replay} onHistory={close} />
               : duel.mini && <MiniArenaView game={mode} state={duel.mini} opponent="Соперник" onPress={match.press} roundScore
                 remaining={duel.remaining} controlsDisabled={view.controlsDisabled} onReplay={replay} onExit={close} />}
@@ -156,7 +191,7 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
       </Modal>;
     }
 
-    return <Modal visible transparent animationType="slide" onRequestClose={close}>
+    return <Modal visible transparent animationType="slide" onRequestClose={showQr ? () => setShowQr(false) : close}>
       <View style={[v.overlay, { paddingBottom: bottom }]}>
         <View style={[v.sheet, { maxHeight: height * .86 }]}>
           <View style={v.handleZone}><View style={v.handle} /></View>
@@ -164,7 +199,8 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
           <SheetBody>
             {!!view.error && <Text accessibilityLiveRegion="polite" style={v.note}>{view.error}</Text>}
             <Text style={v.note}>{view.gameName}</Text>
-            <Text selectable style={v.sheetH2}>{roomCode}</Text>
+            {showQr ? <RoomQr code={roomCode} /> : <Text selectable style={v.sheetH2}>{roomCode}</Text>}
+            <ComicButton outline onPress={() => setShowQr(value => !value)}>{showQr ? "Показать код" : "Показать QR"}</ComicButton>
             <ComicButton onPress={() => {
               void Share.share({ message: invitationMessage(roomCode) })
                 .catch(() => match.setError("Не удалось поделиться. Скопируй код комнаты."));
@@ -198,11 +234,12 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
             ? <NativeResults view={view} avatar={avatar} width={width - spacing * 2} available={available}
               onReplay={() => chooseAfterResult(true)} onChoose={() => chooseAfterResult(false)} />
             : <NativeLobby view={view} avatar={avatar} sensorBusy={sensorBusy} onReady={() => void ready()}
-              onCode={() => { setCodeNotice(""); setShowCode(true); }} onReconnect={match.reconnectNow} />}
+              onCode={() => { setCodeNotice(""); setShowQr(false); setShowCode(true); }} onReconnect={match.reconnectNow} />}
         </ScrollView>
         {view.result && <Navigation tab="home" bottom={bottom} onChange={navigate} />}
         {inviteOpen && <OnlineSheet height={height} bottom={bottom} title="Код комнаты" onDismiss={() => setShowCode(false)}>
-          <Text selectable style={s.codeValue}>{view.room.code}</Text>
+          {showQr ? <RoomQr code={view.room.code} /> : <Text selectable style={s.codeValue}>{view.room.code}</Text>}
+          <ActionButton label={showQr ? "Показать код" : "Показать QR"} outline onPress={() => setShowQr(value => !value)} />
           <View style={s.shareActions}>
             <ActionButton label="Скопировать код" compact outline icon={onlineIcons.copy} onPress={() => {
               const roomCode = view.room?.code;
@@ -224,10 +261,10 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
 
   const title = step === "create" ? "Выбери игру" : step === "join" ? "Войти по коду" : "Батл с друзьями";
   const sizes = game === "shake" ? [2, 3, 4] : groupRounds ? [2, 4] : [];
-  const dismiss = () => { if (!view.busy) close(); };
+  const dismiss = () => { if (scanning) stopScanner(); else if (!view.busy) close(); };
   return <Modal visible transparent animationType="slide" onRequestClose={dismiss}>
     <OnlineSheet height={height} bottom={bottom} title={title} onDismiss={dismiss}
-      onBack={step !== "choice" && !view.busy ? () => changeStep("choice") : undefined}>
+      onBack={step !== "choice" && !view.busy ? scanning ? stopScanner : () => changeStep("choice") : undefined}>
       {step === "choice" ? <>
         <ActionButton label="Создать комнату" onPress={() => changeStep("create")} />
         <ActionButton label="Войти по коду" outline onPress={() => changeStep("join")} />
@@ -248,13 +285,33 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
             style={[s.capacityOption, size === capacity && s.gameSelected]}><Text style={s.capacityLabel}>{size}</Text></Pressable>)}
         </View>}
         <ActionButton label={view.busy ? "Создаём комнату…" : "Создать комнату"} disabled={view.busy} onPress={() => void match.create(game, capacity)} />
+      </> : scanning ? <>
+        {cameraPermission?.granted && foreground && <CameraView style={s.scanner} facing="back"
+          barcodeScannerSettings={{ barcodeTypes: ["qr"] }} onMountError={() => setScanNotice("Не удалось включить камеру. Введи код вручную.")}
+          onBarcodeScanned={({ data }) => {
+            if (!scanOpen.current) return;
+            const scanned = scannedRoomCode(data);
+            if (!scanned) { setScanNotice("Это не QR-код комнаты УДАВ. Наведи камеру на код из лобби."); return; }
+            joinRoom(scanned);
+          }} />}
+        <OnlineNotice>{scanNotice || (cameraPermission?.granted ? "Наведи камеру на QR-код комнаты." : "Включаем камеру…")}</OnlineNotice>
+        <ActionButton label="Ввести код вручную" outline onPress={stopScanner} />
       </> : <>
-        <CodeInput code={code} disabled={view.busy} onChange={value => { setCode(normalizeRoomCode(value)); match.setError(""); }} onSubmit={join} />
-        <ActionButton label={view.busy ? "Подключаем…" : "Войти в комнату"} disabled={view.busy || code.length !== 6} onPress={join} />
+        <CodeInput code={code} disabled={view.busy} onChange={value => { setCode(normalizeRoomCode(value)); match.setError(""); }} onSubmit={() => joinRoom(code)} />
+        <ActionButton label={view.busy ? "Подключаем…" : "Войти в комнату"} disabled={view.busy || code.length !== 6} onPress={() => joinRoom(code)} />
+        <ActionButton label="Сканировать QR" disabled={view.busy} outline onPress={() => void startScanner()} />
       </>}
       {!!view.error && <OnlineNotice>{view.error}</OnlineNotice>}
     </OnlineSheet>
   </Modal>;
+}
+
+function RoomQr({ code }: { code: string }) {
+  const qr = roomQr(code);
+  if (!qr) return null;
+  return <View style={s.qr} accessible accessibilityRole="image" accessibilityLabel={`QR-код комнаты ${code}`}>
+    <Svg width="100%" height="100%" viewBox={`0 0 ${qr.size} ${qr.size}`}><Path d={qr.path} fill="black" /></Svg>
+  </View>;
 }
 
 function OnlineSheet({ height, bottom, title, onDismiss, onBack, children }: {
@@ -293,6 +350,8 @@ function CodeInput({ code, disabled, onChange, onSubmit }: {
 }
 
 const s = StyleSheet.create({
+  qr: { width: 218, height: 218, maxWidth: "100%", alignSelf: "center", backgroundColor: "white", borderRadius: 12 },
+  scanner: { width: "100%", aspectRatio: 16 / 9, backgroundColor: onlineInk, borderRadius: 16, overflow: "hidden" },
   screen: { flex: 1, backgroundColor: onlinePaper },
   sheet: { borderTopLeftRadius: 26, borderTopRightRadius: 26, backgroundColor: onlinePaper, overflow: "hidden" },
   handle: { width: 43, height: 5, borderRadius: 999, backgroundColor: "#918d8c" },

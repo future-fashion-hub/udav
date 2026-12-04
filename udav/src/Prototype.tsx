@@ -4,6 +4,8 @@ import { isBattlePreviewUrl } from "./WebBattlePreview";
 import { defaultProfile, initialProfileRegistration, profileAvatars, profileStatuses, profileStorageKey, readProfile, type ProfileSettings } from "../native/profile-options";
 import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame } from "../native/mini-battle";
 import { useGuestAccount } from "../native/use-guest-account";
+import { saveOnlineProfile } from "../native/profile-upload";
+import { useAvatarPhoto } from "./use-avatar-photo";
 import { Icon } from "@mdi/react";
 import { mdiLightningBolt, mdiTrophy, mdiSnake } from "@mdi/js";
 import { Pencil1Icon } from "@radix-ui/react-icons";
@@ -201,8 +203,8 @@ function BattleFit({ children }: { children: ReactNode }) {
   }, []);
   return <div className="battle-fit" ref={host}><div className="battle-fit-canvas" style={{ transform: `translateX(-50%) scale(${scale})`, visibility: scale ? "visible" : "hidden" }}>{children}</div></div>;
 }
-function BattleDial({ value, label, avatar, opponent = false }: {
-  value: number; label: string; avatar: string; opponent?: boolean;
+function BattleDial({ value, label, avatar, avatarUrl, opponent = false }: {
+  value: number; label: string; avatar: string; avatarUrl?: string; opponent?: boolean;
 }) {
   const rounded = Math.round(value);
   return <div className={`battle-dial ${opponent ? "is-opponent" : "is-you"}`}>
@@ -215,7 +217,7 @@ function BattleDial({ value, label, avatar, opponent = false }: {
         <circle className="ring-fill" cx="100" cy="100" r="86" pathLength="100" strokeDasharray={`${value} 100`} /></>}
       </svg>
       <strong className="battle-percent">{rounded}%</strong>
-      <img className="battle-avatar" src={a(avatar)} alt="" />
+      <img className="battle-avatar" src={avatarUrl ?? a(avatar)} alt="" />
       <ReferenceArt className="battle-rays" rect={[360, 358, 100, 86]} />
     </div>
     <b className="battle-player-name">{label === "Ты" ? <ReferenceArt rect={[22, 854, 242, 62]} label="Ты" /> : label === "Саша" ? <ReferenceArt rect={[440, 1168, 310, 65]} label="Саша" /> : label}</b>
@@ -234,7 +236,7 @@ export default function Prototype() {
     [rival, setRival] = useState(0),
     [result, setResult] = useState<boolean | null>(null),
     [playing, setPlaying] = useState(false);
-  const [profile, setProfile] = useState(() => {
+  const [profile, setProfile] = useState<ProfileSettings>(() => {
     try { return readProfile(localStorage.getItem(profileStorageKey)); }
     catch { return defaultProfile; }
   });
@@ -258,12 +260,25 @@ export default function Prototype() {
   const inviteUrl = new URL(window.location.pathname, window.location.origin);
   const canInvite = !["localhost", "127.0.0.1", "[::1]"].includes(inviteUrl.hostname);
   const avatarArt = profileAvatars[avatar].art;
+  const avatarUrl = profile.avatarUrl ?? a(avatarArt);
+  const avatarPhoto = useAvatarPhoto();
 
   function saveProfile(draft: ProfileSettings) {
     const saved = { ...draft, name: draft.name.trim() };
     try { localStorage.setItem(profileStorageKey, JSON.stringify(saved)); }
     catch { /* Storage can be disabled in embedded previews. */ }
     setProfile(saved);
+    setRegistrationDraft(saved);
+  }
+
+  async function submitProfile(draft: ProfileSettings, previous?: ProfileSettings) {
+    if (!guestEnabled) { saveProfile(draft); return true; }
+    return guest.submit(async () => {
+      const { settings, identity } = await saveOnlineProfile(webGuestAccount.api, draft, previous, avatarPhoto.photo);
+      saveProfile(settings);
+      avatarPhoto.clear();
+      return identity;
+    });
   }
 
   function profileFields(draft: ProfileSettings, update: (next: ProfileSettings) => void, disabled = false) {
@@ -276,10 +291,27 @@ export default function Prototype() {
         <legend>Аватар</legend>
         <div className="avatar-choices">
           {profileAvatars.map((option, index) => <button key={option.art} type="button" aria-label={option.label}
-            aria-pressed={draft.avatar === index} onClick={() => { keyboard.hide(); update({ ...draft, avatar: index }); }}>
+            aria-pressed={!avatarPhoto.photo && !draft.avatarUrl && draft.avatar === index} onClick={() => {
+              keyboard.hide(); avatarPhoto.clear(); update({ ...draft, avatar: index, avatarAssetId: option.assetId, avatarUrl: undefined });
+            }}>
             <img src={a(option.art)} alt="" />
           </button>)}
         </div>
+        {guestEnabled && <div className="profile-photo">
+          {(avatarPhoto.photo || draft.avatarUrl) && <img src={avatarPhoto.photo?.preview ?? draft.avatarUrl} alt="Предпросмотр фото" />}
+          <label className="profile-photo-picker">{avatarPhoto.picking ? "Открываем фото…" : "Выбрать фото"}
+            <input aria-label="Выбрать фото" type="file" accept="image/jpeg,image/png,image/webp" disabled={disabled || avatarPhoto.picking}
+              onChange={event => {
+                const file = event.currentTarget.files?.[0];
+                event.currentTarget.value = "";
+                if (file) void avatarPhoto.pick(file);
+              }} />
+          </label>
+          {(avatarPhoto.photo || draft.avatarUrl) && <button className="profile-photo-reset" type="button" onClick={() => {
+            avatarPhoto.clear(); update({ ...draft, avatar: 0, avatarAssetId: null, avatarUrl: undefined });
+          }}>Сбросить фото</button>}
+        </div>}
+        {!!avatarPhoto.error && <p className="guest-account-error" role="alert">{avatarPhoto.error}</p>}
       </fieldset>
       <fieldset className="profile-choices" disabled={disabled}>
         <legend>Статус</legend>
@@ -481,7 +513,7 @@ export default function Prototype() {
                   aria-label="Мой профиль"
                   onClick={() => go("profile")}
                 >
-                  {avatar !== 0 && <img src={a(avatarArt)} alt="" />}
+                  {(avatar !== 0 || profile.avatarUrl) && <img src={avatarUrl} alt="" />}
                 </button>
                 <button
                   className="hotspot points-hotspot"
@@ -542,7 +574,7 @@ export default function Prototype() {
       <BattleFit><section className={`battle-content ${result !== null ? "is-finished" : ""}`} data-fd-id="battle-content">
                   <h1 className="battle-title" data-fd-id="battle-title">{result === null ? <ReferenceArt rect={[45, 15, 770, 316]} label="Тряси до победы" /> : result ? "Вот это победа!" : "Реванш за тобой"}</h1>
                   <div className="battle-arena" data-fd-id="battle-arena">
-                    <BattleDial value={you} label="Ты" avatar={avatarArt} />
+                    <BattleDial value={you} label="Ты" avatar={avatarArt} avatarUrl={profile.avatarUrl} />
                     <ReferenceArt className="battle-versus" rect={[210, 910, 198, 153]} label="Против" />
                     <BattleDial value={rival} label={battleOpponent} avatar="avatar-sasha" opponent />
                   </div>
@@ -643,9 +675,7 @@ export default function Prototype() {
                             <b className="rank-position">{i + 1}</b>
                           )}
                           <img
-                            src={a(
-                              u.self ? avatarArt : "avatar-sasha",
-                            )}
+                            src={u.self ? avatarUrl : a("avatar-sasha")}
                             alt=""
                           />
                           <strong>
@@ -669,14 +699,14 @@ export default function Prototype() {
                     <div className="profile-avatar-wrap">
                       <img
                         className="profile-avatar"
-                        src={a(avatarArt)}
+                        src={avatarUrl}
                         alt="Мой аватар"
                       />
                       <img className="profile-crown" src={a("crown")} alt="" />
                       <button
                         className="profile-edit"
                         aria-label="Редактировать профиль"
-                        onClick={() => { setProfileDraft({ name, bio, avatar, status }); setSheet("edit"); }}
+                        onClick={() => { avatarPhoto.clear(); guest.clearError(); setProfileDraft(profile); setSheet("edit"); }}
                       >
                         <Pencil1Icon width={22} height={22} />
                       </button>
@@ -751,27 +781,26 @@ export default function Prototype() {
       </div>
       <BottomSheet open={guestSheetOpen}
         title={guest.known ? "Твой аккаунт в УДАВ" : "Создай профиль"} snap={guestSheetSnap}
-        onOpenChange={open => { if (!open) guest.dismiss(); }}>
+        onOpenChange={open => { if (!open && !guest.busy) { avatarPhoto.clear(); guest.dismiss(); } }}>
         <form className="udav-sheet-body guest-account-sheet" tabIndex={guest.known ? undefined : 0} onSubmit={event => {
           event.preventDefault();
-          if (!guest.known && !registrationDraft.name.trim()) return;
+          if (avatarPhoto.picking || (!guest.known && !registrationDraft.name.trim())) return;
           keyboard.hide();
-          void guest.submit().then(success => {
+          void (guest.known ? guest.submit() : submitProfile(registrationDraft)).then(success => {
             if (!success) return;
-            if (!guest.known) saveProfile(registrationDraft);
             go("profile");
           });
         }}>
           {guest.known ? <p>Открой гостевой аккаунт, чтобы увидеть имя и рейтинг онлайн.</p>
             : <div className="guest-registration-fields">{profileFields(registrationDraft, setRegistrationDraft, guest.busy)}</div>}
           {!!guest.error && <p className="guest-account-error" role="alert">{guest.error}</p>}
-          <button className="primary" type="submit" disabled={guest.busy || (!guest.known && !registrationDraft.name.trim())}>
+          <button className="primary" type="submit" disabled={guest.busy || avatarPhoto.picking || (!guest.known && !registrationDraft.name.trim())}>
             {guest.busy ? "Подключаем…" : guest.known ? "Открыть аккаунт" : "Создать профиль"}
           </button>
-          <button className="outline" type="button" disabled={guest.busy} onClick={guest.dismiss}>Позже</button>
+          <button className="outline" type="button" disabled={guest.busy} onClick={() => { avatarPhoto.clear(); guest.dismiss(); }}>Позже</button>
         </form>
       </BottomSheet>
-      {online && <WebOnlineBattle onClose={() => setOnline(false)} onNavigate={go} avatar={a(avatarArt)}
+      {online && <WebOnlineBattle onClose={() => setOnline(false)} onNavigate={go} avatar={avatarUrl}
         duelHeader={(rating, exit) => <header className="inner-header battle-fixed-header">
           <button aria-label="На главную" onClick={exit}><img src={a("logo")} alt="УДАВ" /></button>
           <span className="score score-value">★ {rating.toLocaleString("ru")}</span>
@@ -784,7 +813,7 @@ export default function Prototype() {
         duelShake={(you, rival, exit, shake) => <BattleFit><section className="battle-content">
           <h1 className="battle-title"><ReferenceArt rect={[45, 15, 770, 316]} label="Тряси до победы" /></h1>
           <div className="battle-arena">
-            <BattleDial value={you} label="Ты" avatar={avatarArt} />
+            <BattleDial value={you} label="Ты" avatar={avatarArt} avatarUrl={profile.avatarUrl} />
             <ReferenceArt className="battle-versus" rect={[210, 910, 198, 153]} label="Против" />
             <BattleDial value={rival} label="Соперник" avatar="avatar-sasha" opponent />
           </div>
@@ -795,7 +824,10 @@ export default function Prototype() {
         snap={sheet === "achievements" ? 0.88 : 0.82}
         open={!!sheet}
         onOpenChange={(o) => {
-          if (!o) setSheet("");
+          if (!o && !(sheet === "edit" && guest.busy)) {
+            if (sheet === "edit") avatarPhoto.clear();
+            setSheet("");
+          }
         }}
         title={
           sheet === "achievement"
@@ -918,16 +950,15 @@ export default function Prototype() {
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                if (!profileDraft.name.trim()) return;
-                saveProfile(profileDraft);
-                setRegistrationDraft(profileDraft);
+                if (!profileDraft.name.trim() || guest.busy || avatarPhoto.picking) return;
                 keyboard.hide();
-                setSheet("");
+                void submitProfile(profileDraft, profile).then(success => { if (success) setSheet(""); });
               }}
             >
-              {profileFields(profileDraft, setProfileDraft)}
-              <button className="primary" type="submit">
-                Сохранить
+              {profileFields(profileDraft, setProfileDraft, guest.busy)}
+              {!!guest.error && <p className="guest-account-error" role="alert">{guest.error}</p>}
+              <button className="primary" type="submit" disabled={guest.busy || avatarPhoto.picking || !profileDraft.name.trim()}>
+                {guest.busy ? "Сохраняем…" : "Сохранить"}
               </button>
             </form>
           )}

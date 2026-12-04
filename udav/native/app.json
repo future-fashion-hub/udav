@@ -30,7 +30,17 @@
           "motionPermission": "Разрешите УДАВ использовать движения телефона для батлов."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      ["expo-camera", {
+        "cameraPermission": "Разрешите УДАВ сканировать QR-коды комнат.",
+        "recordAudioAndroid": false,
+        "microphonePermission": false
+      }],
+      ["expo-image-picker", {
+        "photosPermission": "Разрешите УДАВ выбрать фото для аватара.",
+        "cameraPermission": "Разрешите УДАВ сканировать QR-коды комнат.",
+        "microphonePermission": false
+      }]
     ],
     "owner": "danila22811s-team",
     "extra": {

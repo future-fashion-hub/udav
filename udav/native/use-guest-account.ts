@@ -41,14 +41,14 @@ export function useGuestAccount(enabled: boolean, source: GuestAccount) {
     void source.rememberDismissal().catch(() => {});
   }
 
-  async function submit() {
+  async function submit(operation = source.profile) {
     if (pending.current) return false;
     touched.current = true;
     pending.current = true;
     setBusy(true);
     setError("");
     try {
-      setAccount(await source.profile());
+      setAccount(await operation());
       setKnown(true);
       setVisible(false);
       return true;
@@ -61,5 +61,5 @@ export function useGuestAccount(enabled: boolean, source: GuestAccount) {
     }
   }
 
-  return { visible, account, known, busy, error, open, dismiss, submit };
+  return { visible, account, known, busy, error, clearError: () => setError(""), open, dismiss, submit };
 }

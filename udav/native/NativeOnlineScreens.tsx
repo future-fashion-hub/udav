@@ -9,6 +9,9 @@ import {
   ringColors, seatColors, type OnlinePlayer,
 } from "./online-presentation";
 import type { OnlineView } from "./use-realtime-battle";
+import { profileAvatars } from "./profile-options";
+import { resolveAvatarUrl } from "./profile-upload";
+import { stickers } from "./achievements";
 import { body, bodyBold, display, images } from "./Visual";
 
 export const gameArt = {
@@ -59,7 +62,9 @@ export function OnlineLink({ children, onPress, quiet = false }: { children: str
 }
 
 function Avatar({ player, source, size }: { player: OnlinePlayer; source: ImageSourcePropType; size: number }) {
-  const picture = player.local ? source : player.avatarUrl ? { uri: player.avatarUrl } : undefined;
+  const uri = resolveAvatarUrl(player.avatarUrl, process.env.EXPO_PUBLIC_API_URL ?? "");
+  const builtIn = profileAvatars.findIndex(option => option.assetId === player.avatarAssetId);
+  const picture = player.local ? source : uri ? { uri } : [images.me, stickers[0], stickers[1]][builtIn];
   return <View style={[s.avatar, { height: size, width: size, borderRadius: size / 2, backgroundColor: seatColors[player.seat % seatColors.length] }]} accessible={false}>
     <Text style={[s.heavy, { fontSize: Math.max(12, size * .39) }]}>{player.initial}</Text>
     {picture && <Image source={picture} style={StyleSheet.absoluteFill} resizeMode="cover" fadeDuration={0} />}

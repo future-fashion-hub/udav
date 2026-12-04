@@ -34,8 +34,9 @@ function Dial({ value, label, avatar, size }: { value: number; label: string; av
     </View>
   </View>;
 }
-export function BattleScreen({ width, you, rival, opponent, result, paused, onReplay, onHistory, onExit }: {
+export function BattleScreen({ width, you, rival, opponent, avatar, result, paused, onReplay, onHistory, onExit }: {
   width: number; you: number; rival: number; opponent: string; result: boolean | null; paused: boolean;
+  avatar?: ImageSourcePropType;
   onReplay: () => void; onHistory: () => void; onExit: () => void;
 }) {
   const [available, setAvailable] = useState({ width, height: 0 });
@@ -48,7 +49,7 @@ export function BattleScreen({ width, you, rival, opponent, result, paused, onRe
     {scale > 0 && Number.isFinite(scale) && <View style={{ width: 794 * scale, height: 1480 * scale, alignSelf: "center" }}>
       <View style={box(67, 22, 660)}>{result === null ? <ReferenceArt rect={[45, 15, 770, 316]} width={660 * scale} label="Тряси до победы" /> : <Text style={[s.title, { fontSize: 56 * scale }]}>{result ? "Вот это победа!" : "Реванш за тобой"}</Text>}</View>
       <View style={box(result === null ? 0 : 63, 330, 794 * arenaScale, 900 * arenaScale)}>
-        <View style={box(0, 90 * arenaScale, 425 * arenaScale)}><Dial value={you} label="Ты" avatar={require("./assets/udav/avatar-me.png")} size={425 * arenaScale * scale} /></View>
+        <View style={box(0, 90 * arenaScale, 425 * arenaScale)}><Dial value={you} label="Ты" avatar={avatar ?? require("./assets/udav/avatar-me.png")} size={425 * arenaScale * scale} /></View>
         <View style={box(358 * arenaScale, 452 * arenaScale, 100 * arenaScale)}><ReferenceArt rect={[210, 910, 198, 153]} width={100 * arenaScale * scale} label="Против" /></View>
         <View style={box(414 * arenaScale, 490 * arenaScale, 380 * arenaScale)}><Dial value={rival} label={opponent} avatar={require("./assets/udav/avatar-sasha.png")} size={380 * arenaScale * scale} /></View>
       </View>

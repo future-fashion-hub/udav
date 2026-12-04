@@ -7,6 +7,8 @@ import {
   burstHeight, burstLimeMatrix, burstWidth, onlineDigits, onlineInk, ringColors, seatColors, type OnlinePlayer,
 } from "../native/online-presentation";
 import type { OnlineView } from "../native/use-realtime-battle";
+import { profileAvatars } from "../native/profile-options";
+import { resolveAvatarUrl } from "../native/profile-upload";
 
 export const onlineAsset = (name: string) => `/assets/udav/${name}.png?v=11`;
 export const onlineGameIcon = { shake: mdiCellphone, reaction: mdiTimerOutline, memory: mdiCardsOutline };
@@ -18,10 +20,11 @@ export function OnlineWave({ light = false }: { light?: boolean }) {
 }
 
 function Avatar({ player, avatar, size }: { player: OnlinePlayer; avatar: string; size: string }) {
-  const source = player.local ? avatar : player.avatarUrl;
+  const builtIn = profileAvatars.find(option => option.assetId === player.avatarAssetId);
+  const source = player.local ? avatar : resolveAvatarUrl(player.avatarUrl, window.location.origin) ?? (builtIn && onlineAsset(builtIn.art));
   return <span aria-hidden="true" className="online-avatar"
     style={{ "--avatar-size": size, backgroundColor: seatColors[player.seat % seatColors.length] } as CSSProperties}>
-    {source ? <img src={source} alt="" onError={event => { event.currentTarget.hidden = true; }} /> : null}
+    {source ? <img key={source} src={source} alt="" onError={event => { event.currentTarget.hidden = true; }} /> : null}
     {player.initial}
   </span>;
 }

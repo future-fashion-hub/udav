@@ -6,6 +6,9 @@ export type Storage = {
 };
 
 export type Identity = { userId: string; name: string; rating: number };
+export type Profile = { id: string; name: string; bio: string; avatarAssetId: string | null; avatarUrl?: string; statusId?: string | null; rating: number; version: number };
+export type ProfilePatch = Partial<Pick<Profile, "name" | "bio" | "avatarAssetId" | "statusId">>;
+export type AvatarUpload = { uploadId: string; url: string; fields: Record<string, string>; expiresAt: string };
 type Session = Identity & { accessToken: string; accessExpiresAt: string; refreshToken?: string };
 type SessionRecord = { refreshToken?: string; refreshKey?: string; refreshAt?: number; guestKey?: string; guestAt?: number };
 export type Room = {
@@ -14,7 +17,7 @@ export type Room = {
 };
 export type Player = {
   userId: string; connected: boolean; ready: boolean; progress?: number; entered?: number; score?: number;
-  eliminated?: boolean; roundEligible?: boolean; name?: string; avatarUrl?: string;
+  eliminated?: boolean; roundEligible?: boolean; name?: string; avatarUrl?: string; avatarAssetId?: string | null;
 };
 export type Flash = { round: number; index: number; value: number; showAt: string; hideAt: string };
 export type Snapshot = {
@@ -28,7 +31,7 @@ export type Result = {
   finishReason: string; finishedAt: string; game: Game; rulesVersion?: number;
   players: {
     userId: string; score: number; ratingBefore: number; ratingAfter: number; ratingDelta: number;
-    eliminated?: boolean; name?: string; avatarUrl?: string;
+    eliminated?: boolean; name?: string; avatarUrl?: string; avatarAssetId?: string | null;
   }[];
 };
 export type Battle = Room & { state: Snapshot; result?: Result; serverTime: string; serverSeq: number };
@@ -150,7 +153,15 @@ export function createRealtimeApi(options: ApiOptions) {
     }
   }
 
+  function rememberProfile(profile: Profile) {
+    identity = { userId: profile.id, name: profile.name, rating: profile.rating };
+    return profile;
+  }
+
+  const getProfile = async () => rememberProfile(await authorized<Profile>("/v1/me"));
+
   return {
+    origin,
     uuid,
     identity: () => identity,
     async hasSavedSession() {
@@ -161,10 +172,17 @@ export function createRealtimeApi(options: ApiOptions) {
       return platform === "android" ? !!stored.refreshToken : !stored.guestKey;
     },
     async profile() {
-      const profile = await authorized<{ id: string; name: string; rating: number }>("/v1/me");
-      identity = { userId: profile.id, name: profile.name, rating: profile.rating };
-      return identity;
+      const { id, name, rating } = await getProfile();
+      return { userId: id, name, rating };
     },
+    getProfile,
+    async updateProfile(version: number, patch: ProfilePatch) {
+      return rememberProfile(await authorized<Profile>("/v1/me", { method: "PATCH", body: { ...patch, version } }));
+    },
+    createAvatarUpload: (contentType: string, sizeBytes: number) =>
+      authorized<AvatarUpload>("/v1/me/avatar-uploads", { method: "POST", body: { contentType, sizeBytes } }),
+    confirmAvatarUpload: (id: string) => authorized<{ assetId: string }>(
+      `/v1/me/avatar-uploads/${encodeURIComponent(id)}/confirm`, { method: "POST", timeout: 15000 }),
     create: (game: Game, capacity: number, key: string) =>
       authorized<Room>("/v1/battle-codes", { method: "POST", body: { game, capacity }, key }),
     join: (code: string, key: string) => authorized<Room>("/v1/battle-codes/join", { method: "POST", body: { code }, key }),
@@ -192,6 +210,13 @@ export function onlineError(error: unknown) {
     BATTLE_SUBSCRIPTION_REQUIRED: "Подключение к комнате восстанавливается.",
     SESSION_CHANGED: "Сессия истекла. Открой новую комнату или войди по коду.",
     INVALID_AUTH_ORIGIN: "Этот адрес веб-приложения не разрешён сервером.",
+    PROFILE_VERSION_CONFLICT: "Профиль обновился на другом устройстве. Нажми «Сохранить» ещё раз.",
+    INVALID_AVATAR_IMAGE: "Фото не прошло проверку. Выбери другое изображение.",
+    AVATAR_UPLOAD_LIMIT: "Пока нельзя загрузить ещё фото. Попробуй позже.",
+    AVATAR_UPLOAD_EXPIRED: "Загрузка просрочена. Попробуй сохранить ещё раз.",
+    AVATAR_UPLOAD_CONFIRMING: "Фото ещё проверяется. Попробуй сохранить ещё раз.",
+    AVATAR_UPLOAD_UNAVAILABLE: "Загрузка фото пока недоступна на этом сервере. Можно выбрать готовый аватар.",
+    AVATAR_STORAGE_REJECTED: "Не удалось загрузить фото. Попробуй ещё раз.",
     INVALID_PHASE: "Фаза игры уже сменилась.",
     INVALID_INDEX: "Ввод уже обновился. Продолжай с текущей цифры.",
     TOO_MANY_REQUESTS: "Слишком много запросов. Попробуй ещё раз через несколько секунд.",
