@@ -13,8 +13,9 @@ registerHooks({
 });
 
 const { createRealtimeApi } = await import("../native/realtime-api.ts");
-const { RealtimeBattle, miniSnapshot } = await import("../native/realtime-battle.ts");
-const { onlineMotion } = await import("../native/use-realtime-battle.ts");
+const { RealtimeBattle } = await import("../native/realtime-battle.ts");
+const { onlineLitDigit, onlinePlayers, onlineStandings } = await import("../native/online-presentation.ts");
+const { createOnlineStrokeDetector, onlineMotion } = await import("../native/use-realtime-battle.ts");
 const require = createRequire(new URL("../native/package.json", import.meta.url));
 const WebSocket = require("ws");
 const apiOrigin = process.env.UDAV_TEST_API;
@@ -144,12 +145,14 @@ const commandCount = (client, type) => client.wires.filter(wire => JSON.parse(wi
 const self = client => roomView(client).self.userId;
 const canPlay = client => roomView(client).connection === "connected";
 
-async function sameResult(host, guest, room, expected) {
+async function sameResult(host, guests, room, expected) {
   const first = await until(() => roomView(host).result, "host receives final");
-  const second = await until(() => roomView(guest).result, "guest receives final");
-  const rest = await host.api.battle(room.battleId);
-  assert.equal(first.resultId, second.resultId);
-  assert.equal(rest.result?.resultId, first.resultId);
+  for (const guest of guests) {
+    const final = await until(() => roomView(guest).result, "guest receives final");
+    assert.equal(first.resultId, final.resultId);
+  }
+  const reads = await Promise.all([host, ...guests].map(client => client.api.battle(room.battleId)));
+  assert(reads.every(battle => battle.result?.resultId === first.resultId));
   assert.equal(first.outcome, expected);
   assert.equal(first.game, room.game);
   assert(first.players.every(player => player.ratingDelta === 0));
@@ -161,12 +164,12 @@ async function play(game, scenario) {
   const host = testClient();
   const guest = testClient(game === "reaction" ? "web" : "android");
   try {
-    await host.match.enter(game);
+    await host.match.create(game, 2);
     const room = roomView(host).room;
     assert(room, roomView(host).error);
     assert.match(room.code, /^[A-Z2-7]{6}$/);
     assert.equal(room.rulesVersion, game === "shake" ? 2 : 1);
-    await guest.match.enter("shake", room.code);
+    await guest.match.join(room.code);
     assert.equal(roomView(guest).room?.game, game, roomView(guest).error);
     await until(() => [host, guest].every(client => canPlay(client) && gameState(client)?.players.filter(player => player.connected).length === 2),
       "both players subscribe");
@@ -199,6 +202,10 @@ async function play(game, scenario) {
       host.match.ready(room.battleId);
       assert.equal(commandCount(host, "battle.ready"), before, "ready waits while the app is backgrounded");
       host.match.setForeground(true);
+      // A disconnect clears readiness on both sides. Wait for the partner to
+      // see the restored readiness before pressing their own button.
+      await until(() => gameState(guest)?.players.some(player => player.userId === self(host) && player.ready),
+        "partner sees ready after reconnect");
     } else {
       host.match.ready();
     }
@@ -226,11 +233,19 @@ async function play(game, scenario) {
 }
 
 await play("shake", async (host, guest, room) => {
+  const detect = createOnlineStrokeDetector();
+  assert.equal(detect(3, 0), undefined);
+  assert.equal(detect(-3, 90), -1);
+  assert.equal(detect(3, 230), undefined);
+  assert.equal(detect(3, 280), 1);
+  assert.equal(detect(3, 310), undefined);
+  assert.equal(detect(-1, 500), undefined);
+  assert.equal(detect(-3, 520), -1);
   let feed = onlineMotion(host.match.stroke);
   let direction = 1;
-  feed(-10, null, 0);
+  feed(-3, null, 0);
   async function stroke() {
-    feed(direction * 10, null, 0);
+    feed(direction * 3, null, 0);
     direction = -direction;
     await delay(205);
   }
@@ -243,9 +258,9 @@ await play("shake", async (host, guest, room) => {
   assert.equal(self(host), userId);
   assert.equal(roomView(host).room.battleId, room.battleId);
   feed = onlineMotion(host.match.stroke);
-  feed(-direction * 10, null, 0);
+  feed(-direction * 3, null, 0);
   for (let index = 0; index < 30 && !roomView(host).result; index++) await stroke();
-  const result = await sameResult(host, guest, room, "win");
+  const result = await sameResult(host, [guest], room, "win");
   assert.equal(result.winnerId, self(host));
   assert.deepEqual(new Set(host.wires.flatMap(wire => JSON.parse(wire).payload?.strokes?.map(stroke => stroke.direction) ?? [])), new Set([1, -1]));
 });
@@ -257,7 +272,7 @@ await play("reaction", async (host, guest, room) => {
   await until(() => roomView(host).roundResult?.reason === "timeout", "server times out second round");
   await until(() => phase(guest) === "signal" && gameState(guest).round === 3, "third round signal");
   guest.match.press();
-  const result = await sameResult(host, guest, room, "win");
+  const result = await sameResult(host, [guest], room, "win");
   assert.equal(result.winnerId, self(guest));
 });
 
@@ -288,18 +303,86 @@ await play("memory", async (host, guest, room) => {
     await until(() => guest.tickets.length > ticketCount && canPlay(guest) && gameState(guest).round === 2, "resume current memory round");
     await until(() => phase(guest) === "input", "resume memory input");
     const state = gameState(guest);
-    assert.equal(miniSnapshot("memory", state, self(guest), guest.match.serverNow()).lit, null);
+    assert.equal(onlineLitDigit(state, guest.match.serverNow()), null);
     const previous = commandCount(guest, "battle.memory.press");
     const correct = flashes.get("2/0");
     assert(correct >= 1 && correct <= 4, "observe the first value in round two");
     guest.forceRestFinal();
     guest.match.press(correct === 1 ? 2 : 1);
     assert.equal(commandCount(guest, "battle.memory.press"), previous + 1);
-    const result = await sameResult(host, guest, room, "win");
+    const result = await sameResult(host, [guest], room, "win");
     assert.equal(result.winnerId, self(host));
     assert.deepEqual(host.rejected, []);
   } finally { unsubscribe(); }
 });
+
+if (!process.env.UDAV_TEST_GAME || process.env.UDAV_TEST_GAME === "group") {
+  const host = testClient();
+  const guest = testClient("web");
+  const returning = testClient();
+  const exiting = testClient();
+  const outsider = testClient();
+  const members = [host, guest, returning, exiting];
+  try {
+    await host.match.create("shake", 4);
+    const room = roomView(host).room;
+    assert(room, roomView(host).error);
+    assert.equal(room.capacity, 4);
+    assert.equal(room.rulesVersion, 3);
+    if (process.env.UDAV_TEST_BASELINE_CAPACITIES === "1") {
+      for (const game of ["reaction", "memory"]) {
+        await assert.rejects(outsider.api.create(game, 4, randomUUID()), { code: "INVALID_ROOM_CAPACITY", status: 400 });
+      }
+    }
+    await until(() => canPlay(host), "host connects with three vacant seats");
+    host.match.ready();
+    await until(() => gameState(host)?.players[0]?.ready, "host can ready before the room fills");
+    assert.equal(gameState(host).phase, "waiting");
+
+    for (const member of members.slice(1)) await member.match.join(room.code);
+    await assert.rejects(outsider.api.join(room.code, randomUUID()), { code: "ROOM_FULL", status: 409 });
+    await until(() => members.every(client => gameState(client)?.players.filter(player => player.connected).length === 4),
+      "all four peers see the full roster");
+    assert.deepEqual(gameState(host).players.map(player => player.userId), members.map(self));
+    for (const member of members.slice(1, -1)) member.match.ready();
+    await until(() => gameState(host)?.players.filter(player => player.ready).length === 3, "three players ready");
+    assert.equal(gameState(host).phase, "waiting");
+    exiting.match.ready();
+    await until(() => members.every(client => gameState(client)?.phase === "active"), "game starts after all four ready");
+
+    const returningId = self(returning);
+    const tickets = returning.tickets.length;
+    await returning.restartFromStorage();
+    await until(() => returning.tickets.length > tickets && canPlay(returning) && gameState(returning)?.phase === "active",
+      "resume four-player battle after reconnect");
+    assert.equal(self(returning), returningId);
+    assert.equal(gameState(returning).capacity, 4);
+    const exitId = self(exiting);
+    exiting.close();
+    await until(() => gameState(guest)?.players.some(player => player.userId === exitId && player.eliminated),
+      "leaving eliminates a single player");
+    assert.equal(gameState(guest).phase, "active");
+
+    host.match.stroke(1);
+    await delay(215);
+    host.match.stroke(1);
+    await delay(215);
+    assert.equal(commandCount(host, "battle.strokes"), 1, "v3 filters repeated directions locally");
+    for (let index = 0; index < 27 && !roomView(host).result; index++) {
+      host.match.stroke(index % 2 ? 1 : -1);
+      await delay(205);
+    }
+    const result = await sameResult(host, [guest, returning], room, "win");
+    assert.equal(result.winnerId, self(host));
+    assert.deepEqual(new Set(result.players.map(player => player.userId)), new Set([...members.slice(0, -1).map(self), exitId]));
+    const standings = onlineStandings(result, onlinePlayers(room, gameState(host).players, roomView(host).self, result));
+    assert.equal(standings.length, 4);
+    assert.equal(standings[0].player.local, true);
+    assert.equal(standings[0].metric, "100%");
+    assert.equal(standings.at(-1).player.userId, exitId);
+    console.log("shake capacity 4, restore, elimination, standings: OK");
+  } finally { for (const client of [...members, outsider]) client.close(); }
+}
 
 if (apiOrigin.startsWith("https:") && (!process.env.UDAV_TEST_GAME || process.env.UDAV_TEST_GAME === "demo")) {
   process.env.EXPO_PUBLIC_API_URL = apiOrigin;

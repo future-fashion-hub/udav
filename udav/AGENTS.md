@@ -10,6 +10,10 @@ Before making substantial visual changes, use the Product Design plugin's `get-c
 
 When implementing from a selected generated mock, treat that image as the source of truth for layout, component anatomy, density, spacing, color, typography, visible content, and hierarchy.
 
+Дизайн дружеских батлов: на вебе отдельный экран лобби открывается для комнат на 2, 3 и 4 места. Арены и итоги на два места используют прежний дизайн. Групповые экраны выбираются по вместимости, которую вернул сервер. Android использует прежний дизайн дуэли, включая лобби.
+
+На вебе число игроков выбирают над карточками (2, 3 или 4). Нажатие на игру сразу открывает лобби, когда комната создана. Варианты без серверной поддержки открывают явно подписанный веб-предпросмотр. Веб-предпросмотр также доступен через `?preview=battles`.
+
 ## Editing Boundary
 
 - Build app-specific UI in `src/Prototype.tsx` and `src/prototype.css`.

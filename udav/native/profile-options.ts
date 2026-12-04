@@ -20,6 +20,8 @@ export const defaultProfile = {
   avatar: 0,
   status: 0,
 };
+export type ProfileSettings = typeof defaultProfile;
+export const initialProfileRegistration = { ...defaultProfile, name: "", bio: "" };
 
 export function readProfile(value: string | null): typeof defaultProfile {
   try {

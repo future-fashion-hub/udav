@@ -1,7 +1,9 @@
 import { BattleResult, GamePicker, MiniArena } from "./MiniGames";
-import { WebOnlineBattle, resumeWebBattle, webRealtimeEnabled } from "./WebOnlineBattle";
-import { defaultProfile, profileAvatars, profileStatuses, profileStorageKey, readProfile } from "../native/profile-options";
+import { WebOnlineBattle, resumeWebBattle, webGuestAccount, webRealtimeEnabled } from "./WebOnlineBattle";
+import { isBattlePreviewUrl } from "./WebBattlePreview";
+import { defaultProfile, initialProfileRegistration, profileAvatars, profileStatuses, profileStorageKey, readProfile, type ProfileSettings } from "../native/profile-options";
 import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame } from "../native/mini-battle";
+import { useGuestAccount } from "../native/use-guest-account";
 import { Icon } from "@mdi/react";
 import { mdiLightningBolt, mdiTrophy, mdiSnake } from "@mdi/js";
 import { Pencil1Icon } from "@radix-ui/react-icons";
@@ -14,6 +16,7 @@ import {
   BottomSheet,
   KeyboardInput,
   useKeyboard,
+  useMobileDevice,
 } from "./mobile";
 const a = (n: string) => `/assets/udav/${n}.png?v=11`;
 const achievements = [
@@ -237,10 +240,17 @@ export default function Prototype() {
   });
   const { name, bio, avatar, status } = profile;
   const [profileDraft, setProfileDraft] = useState(profile);
+  const [registrationDraft, setRegistrationDraft] = useState(() => {
+    try { return localStorage.getItem(profileStorageKey) ? profile : initialProfileRegistration; }
+    catch { return initialProfileRegistration; }
+  });
   const [inviteNotice, setInviteNotice] = useState("");
-  const [online, setOnline] = useState(false);
+  const [online, setOnline] = useState(isBattlePreviewUrl);
+  const guestEnabled = webRealtimeEnabled && !isBattlePreviewUrl();
+  const guest = useGuestAccount(guestEnabled, webGuestAccount);
+  const guestSheetOpen = guestEnabled && guest.visible && !online && !sheet && (tab === "home" || tab === "profile");
   useEffect(() => {
-    if (!webRealtimeEnabled) return;
+    if (!webRealtimeEnabled || isBattlePreviewUrl()) return;
     let mounted = true;
     void resumeWebBattle().then(restored => { if (restored && mounted) setOnline(true); });
     return () => { mounted = false; };
@@ -248,6 +258,38 @@ export default function Prototype() {
   const inviteUrl = new URL(window.location.pathname, window.location.origin);
   const canInvite = !["localhost", "127.0.0.1", "[::1]"].includes(inviteUrl.hostname);
   const avatarArt = profileAvatars[avatar].art;
+
+  function saveProfile(draft: ProfileSettings) {
+    const saved = { ...draft, name: draft.name.trim() };
+    try { localStorage.setItem(profileStorageKey, JSON.stringify(saved)); }
+    catch { /* Storage can be disabled in embedded previews. */ }
+    setProfile(saved);
+  }
+
+  function profileFields(draft: ProfileSettings, update: (next: ProfileSettings) => void, disabled = false) {
+    return <>
+      <label>Имя<KeyboardInput required maxLength={24} value={draft.name} disabled={disabled}
+        onChange={event => update({ ...draft, name: event.target.value })} /></label>
+      <label>О себе<KeyboardInput maxLength={100} value={draft.bio} disabled={disabled}
+        onChange={event => update({ ...draft, bio: event.target.value })} /></label>
+      <fieldset className="profile-choices" disabled={disabled}>
+        <legend>Аватар</legend>
+        <div className="avatar-choices">
+          {profileAvatars.map((option, index) => <button key={option.art} type="button" aria-label={option.label}
+            aria-pressed={draft.avatar === index} onClick={() => { keyboard.hide(); update({ ...draft, avatar: index }); }}>
+            <img src={a(option.art)} alt="" />
+          </button>)}
+        </div>
+      </fieldset>
+      <fieldset className="profile-choices" disabled={disabled}>
+        <legend>Статус</legend>
+        <div className="status-choices">
+          {profileStatuses.map((option, index) => <button key={option} type="button" aria-pressed={draft.status === index}
+            onClick={() => { keyboard.hide(); update({ ...draft, status: index }); }}>{option}</button>)}
+        </div>
+      </fieldset>
+    </>;
+  }
 
   async function shareInvite(copy: boolean) {
     try {
@@ -311,14 +353,17 @@ export default function Prototype() {
   const keyboard = useKeyboard(),
     done = useRef(false),
     progress = useRef(0);
+  const { device } = useMobileDevice();
+  const { screen, safeArea } = device.geometry;
+  const guestSheetSnap = guest.known ? .62 : Math.min(.82, 1 - (safeArea.top + Math.max(0, keyboard.height - 180)) / screen.height);
   useEffect(() => {
-    if (!online && sheet !== "edit" && keyboard.visible) keyboard.hide();
+    if (!online && sheet !== "edit" && !guestSheetOpen && keyboard.visible) keyboard.hide();
     const screen = shell.current?.closest("[data-phone-screen]");
     if (screen) {
       screen.scrollTop = 0;
       screen.scrollLeft = 0;
     }
-  }, [sheet, keyboard.visible, online]);
+  }, [sheet, keyboard.visible, online, guestSheetOpen]);
   function go(t: string) {
     keyboard.hide();
     if (t !== "battle") { done.current = true; setPlaying(false); }
@@ -514,6 +559,7 @@ export default function Prototype() {
   </div>;
   return (
     <div ref={shell} className="udav-shell">
+      <div className="online-underlay" inert={online}>
       <MobileScroll key={tab} className="udav-scroll">
         <main>
           {tab === "home" ? (
@@ -639,6 +685,15 @@ export default function Prototype() {
                     <h1>{name}</h1>
                     <p>{bio}</p>
                   </div>
+                  {guestEnabled && <section className="guest-account-card" aria-label="Гостевой аккаунт">
+                    {guest.account ? <>
+                      <p>Гостевой аккаунт</p>
+                      <strong>{guest.account.name}</strong>
+                      <span>{guest.account.rating.toLocaleString("ru")} очков онлайн</span>
+                    </> : <button className="outline" onClick={guest.open}>
+                      {guest.known ? "Открыть гостевой аккаунт" : "Создать гостевой аккаунт"}
+                    </button>}
+                  </section>}
                   <div className="stats">
                     <div>
                       <b>{matches.filter((m) => m.won).length}</b>Побед
@@ -693,8 +748,31 @@ export default function Prototype() {
         </main>
       </MobileScroll>
       {navigation}
-      {online && <WebOnlineBattle onClose={() => setOnline(false)}
-        header={(rating, exit) => <header className="inner-header battle-fixed-header">
+      </div>
+      <BottomSheet open={guestSheetOpen}
+        title={guest.known ? "Твой аккаунт в УДАВ" : "Создай профиль"} snap={guestSheetSnap}
+        onOpenChange={open => { if (!open) guest.dismiss(); }}>
+        <form className="udav-sheet-body guest-account-sheet" tabIndex={guest.known ? undefined : 0} onSubmit={event => {
+          event.preventDefault();
+          if (!guest.known && !registrationDraft.name.trim()) return;
+          keyboard.hide();
+          void guest.submit().then(success => {
+            if (!success) return;
+            if (!guest.known) saveProfile(registrationDraft);
+            go("profile");
+          });
+        }}>
+          {guest.known ? <p>Открой гостевой аккаунт, чтобы увидеть имя и рейтинг онлайн.</p>
+            : <div className="guest-registration-fields">{profileFields(registrationDraft, setRegistrationDraft, guest.busy)}</div>}
+          {!!guest.error && <p className="guest-account-error" role="alert">{guest.error}</p>}
+          <button className="primary" type="submit" disabled={guest.busy || (!guest.known && !registrationDraft.name.trim())}>
+            {guest.busy ? "Подключаем…" : guest.known ? "Открыть аккаунт" : "Создать профиль"}
+          </button>
+          <button className="outline" type="button" disabled={guest.busy} onClick={guest.dismiss}>Позже</button>
+        </form>
+      </BottomSheet>
+      {online && <WebOnlineBattle onClose={() => setOnline(false)} onNavigate={go} avatar={a(avatarArt)}
+        duelHeader={(rating, exit) => <header className="inner-header battle-fixed-header">
           <button aria-label="На главную" onClick={exit}><img src={a("logo")} alt="УДАВ" /></button>
           <span className="score score-value">★ {rating.toLocaleString("ru")}</span>
         </header>}
@@ -703,13 +781,14 @@ export default function Prototype() {
           <button onClick={() => { exit(); go("rank"); }}><Icon path={mdiTrophy} size={1.125} aria-hidden="true" />Рейтинг</button>
           <button onClick={() => { exit(); go("profile"); }}><Icon path={mdiSnake} size={1.125} aria-hidden="true" />Профиль</button>
         </nav>}
-        renderShake={(you, rival, exit) => <BattleFit><section className="battle-content">
+        duelShake={(you, rival, exit, shake) => <BattleFit><section className="battle-content">
           <h1 className="battle-title"><ReferenceArt rect={[45, 15, 770, 316]} label="Тряси до победы" /></h1>
           <div className="battle-arena">
             <BattleDial value={you} label="Ты" avatar={avatarArt} />
             <ReferenceArt className="battle-versus" rect={[210, 910, 198, 153]} label="Против" />
             <BattleDial value={rival} label="Соперник" avatar="avatar-sasha" opponent />
           </div>
+          {shake && <button className="primary online-duel-bot-shake" onClick={shake}>Тряси!</button>}
           <button className="battle-exit" onClick={exit}>Выйти из батла</button>
         </section></BattleFit>} />}
       <BottomSheet
@@ -840,49 +919,13 @@ export default function Prototype() {
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!profileDraft.name.trim()) return;
-                const saved = { ...profileDraft, name: profileDraft.name.trim() };
-                try { localStorage.setItem(profileStorageKey, JSON.stringify(saved)); }
-                catch { /* Storage can be disabled in embedded previews. */ }
-                setProfile(saved);
+                saveProfile(profileDraft);
+                setRegistrationDraft(profileDraft);
                 keyboard.hide();
                 setSheet("");
               }}
             >
-              <label>
-                Имя
-                <KeyboardInput
-                  required
-                  maxLength={24}
-                  value={profileDraft.name}
-                  onChange={(e) => setProfileDraft({ ...profileDraft, name: e.target.value })}
-                />
-              </label>
-              <label>
-                О себе
-                <KeyboardInput
-                  maxLength={100}
-                  value={profileDraft.bio}
-                  onChange={(e) => setProfileDraft({ ...profileDraft, bio: e.target.value })}
-                />
-              </label>
-              <fieldset className="profile-choices">
-                <legend>Аватар</legend>
-                <div className="avatar-choices">
-                  {profileAvatars.map((option, index) => <button key={option.art} type="button"
-                    aria-label={option.label} aria-pressed={profileDraft.avatar === index}
-                    onClick={() => setProfileDraft({ ...profileDraft, avatar: index })}>
-                    <img src={a(option.art)} alt="" />
-                  </button>)}
-                </div>
-              </fieldset>
-              <fieldset className="profile-choices">
-                <legend>Статус</legend>
-                <div className="status-choices">
-                  {profileStatuses.map((option, index) => <button key={option} type="button"
-                    aria-pressed={profileDraft.status === index}
-                    onClick={() => setProfileDraft({ ...profileDraft, status: index })}>{option}</button>)}
-                </div>
-              </fieldset>
+              {profileFields(profileDraft, setProfileDraft)}
               <button className="primary" type="submit">
                 Сохранить
               </button>

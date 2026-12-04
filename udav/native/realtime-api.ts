@@ -10,22 +10,26 @@ type Session = Identity & { accessToken: string; accessExpiresAt: string; refres
 type SessionRecord = { refreshToken?: string; refreshKey?: string; refreshAt?: number; guestKey?: string; guestAt?: number };
 export type Room = {
   battleId: string; code: string; expiresAt: string; game: Game; mode: "friendly";
-  rulesVersion: number; playerIds: string[];
+  rulesVersion: number; capacity?: number; playerIds: string[];
 };
 export type Player = {
   userId: string; connected: boolean; ready: boolean; progress?: number; entered?: number; score?: number;
+  eliminated?: boolean; roundEligible?: boolean; name?: string; avatarUrl?: string;
 };
 export type Flash = { round: number; index: number; value: number; showAt: string; hideAt: string };
 export type Snapshot = {
   game: Game; mode: "friendly"; rulesVersion: number; phase: "waiting" | "countdown" | "active" | "finished";
-  startsAt?: string; players: Player[]; lastAcceptedClientSeq: number;
-  round?: number; roundPhase?: "wait" | "signal" | "watch" | "input" | "resolved" | "finished";
+  startsAt?: string; capacity?: number; players: Player[]; lastAcceptedClientSeq: number;
+  round?: number; roundLimit?: number; roundPhase?: "wait" | "signal" | "watch" | "input" | "resolved" | "finished";
   phaseEndsAt?: string; length?: number; flash?: Flash;
 };
 export type Result = {
   resultId: string; outcome: "win" | "draw" | "canceled"; winnerId: string | null;
-  finishReason: string; finishedAt: string; game: Game;
-  players: { userId: string; score: number; ratingBefore: number; ratingAfter: number; ratingDelta: number }[];
+  finishReason: string; finishedAt: string; game: Game; rulesVersion?: number;
+  players: {
+    userId: string; score: number; ratingBefore: number; ratingAfter: number; ratingDelta: number;
+    eliminated?: boolean; name?: string; avatarUrl?: string;
+  }[];
 };
 export type Battle = Room & { state: Snapshot; result?: Result; serverTime: string; serverSeq: number };
 
@@ -149,12 +153,20 @@ export function createRealtimeApi(options: ApiOptions) {
   return {
     uuid,
     identity: () => identity,
+    async hasSavedSession() {
+      if (session) return true;
+      const saved = await sessionStorage.read();
+      if (!saved) return false;
+      const stored = JSON.parse(saved) as SessionRecord;
+      return platform === "android" ? !!stored.refreshToken : !stored.guestKey;
+    },
     async profile() {
       const profile = await authorized<{ id: string; name: string; rating: number }>("/v1/me");
       identity = { userId: profile.id, name: profile.name, rating: profile.rating };
       return identity;
     },
-    create: (game: Game, key: string) => authorized<Room>("/v1/battle-codes", { method: "POST", body: { game }, key }),
+    create: (game: Game, capacity: number, key: string) =>
+      authorized<Room>("/v1/battle-codes", { method: "POST", body: { game, capacity }, key }),
     join: (code: string, key: string) => authorized<Room>("/v1/battle-codes/join", { method: "POST", body: { code }, key }),
     battle: (id: string) => authorized<Battle>(`/v1/battles/${encodeURIComponent(id)}`),
     ticket: () => authorized<{ ticket: string }>("/v1/realtime-ticket", { method: "POST", timeout: 3200 }),
@@ -170,9 +182,10 @@ export type RealtimeApi = ReturnType<typeof createRealtimeApi>;
 export function onlineError(error: unknown) {
   if (!(error instanceof RealtimeApiError)) return "Не удалось связаться с сервером. Попробуй ещё раз.";
   const messages: Record<string, string> = {
-    ROOM_FULL: "В комнате уже два игрока. Введи другой код.",
+    ROOM_FULL: "Все места в комнате заняты. Введи другой код.",
     ROOM_NOT_FOUND: "Комната не найдена или срок кода истёк.",
     INVALID_ROOM_CODE: "Введи шесть символов от A до Z или от 2 до 7.",
+    INVALID_ROOM_CAPACITY: "На этом сервере для игры недоступен такой размер комнаты.",
     IDEMPOTENCY_CONFLICT: "Параметры попытки изменились. Попробуй ещё раз.",
     PLAYER_ALREADY_CONNECTED: "Этот аккаунт уже играет через другое подключение.",
     BATTLE_PLAYER_BUSY: "Один из игроков уже участвует в другом батле.",

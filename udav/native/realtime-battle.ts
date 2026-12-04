@@ -1,4 +1,4 @@
-import { initialMiniState, type Game, type MiniGame, type MiniState } from "./mini-battle";
+import type { Game } from "./mini-battle";
 import { onlineError, RealtimeApiError, type Battle, type Flash, type Identity, type RealtimeApi, type Result, type Room, type Snapshot, type Storage } from "./realtime-api";
 
 type Stroke = { n: number; elapsedMs: number; direction: 1 | -1 };
@@ -82,20 +82,24 @@ export class RealtimeBattle {
     }
   }
 
-  async enter(game: Game, code?: string) {
+  create = (game: Game, capacity: number) => this.enter({ game, capacity });
+
+  join = (code: string) => this.enter({ code: code.trim().toUpperCase() });
+
+  private async enter(request: { game: Game; capacity: number } | { code: string }) {
     if (this.view.busy || this.view.room) return;
-    const normalized = code?.trim().toUpperCase();
-    if (normalized !== undefined && !/^[A-Z2-7]{6}$/.test(normalized)) {
+    if ("code" in request && !/^[A-Z2-7]{6}$/.test(request.code)) {
       this.publish({ error: onlineError(new RealtimeApiError(400, "INVALID_ROOM_CODE")) });
       return;
     }
     const attempt = ++this.entryVersion;
     this.publish({ busy: true, error: "" });
-    const value = normalized ? `join/${normalized}` : `create/${game}`;
+    const value = "code" in request ? `join/${request.code}` : `create/${request.game}/${request.capacity}`;
     if (this.entry?.value !== value) this.entry = { value, key: this.api.uuid() };
     const { key } = this.entry;
     try {
-      const room = normalized ? await this.api.join(normalized, key) : await this.api.create(game, key);
+      const room = "code" in request ? await this.api.join(request.code, key)
+        : await this.api.create(request.game, request.capacity, key);
       const self = this.api.identity();
       if (attempt !== this.entryVersion || !self) return;
       this.entry = undefined;
@@ -198,7 +202,9 @@ export class RealtimeBattle {
   private async readResult(room: Room, epoch: number) {
     try {
       const battle: Battle = await this.api.battle(room.battleId);
-      if (this.view.room?.battleId === room.battleId && battle.result) this.finish(battle.result);
+      if (this.view.room?.battleId === room.battleId && battle.result && !this.view.result) {
+        this.finish(battle.result, battle.state);
+      }
     } catch (error) {
       if (epoch !== this.epoch || !(error instanceof RealtimeApiError) || !terminalRoomErrors.includes(error.code)) return;
       this.reset();
@@ -252,7 +258,11 @@ export class RealtimeBattle {
     }
     if (type === "battle.state" && Array.isArray(payload.players)) {
       const state = payload as Snapshot;
-      this.start = state.startsAt ? this.clock.received + Date.parse(state.startsAt) - server : 0;
+      const start = state.startsAt ? this.clock.received + Date.parse(state.startsAt) - server : 0;
+      // Delayed snapshots may move the estimate backwards in game time. Keep
+      // the earliest local estimate for this start so consecutive strokes stay ordered.
+      this.start = this.start && start && state.startsAt === this.view.state?.startsAt
+        ? Math.min(this.start, start) : start;
       if (this.saved && this.saved.seq < state.lastAcceptedClientSeq) {
         this.saved.seq = state.lastAcceptedClientSeq;
         this.persist();
@@ -281,13 +291,13 @@ export class RealtimeBattle {
     }
   }
 
-  private finish(result: Result) {
+  private finish(result: Result, state = this.view.state) {
     if (!result.resultId || this.view.result) return;
     this.disconnect();
     this.pending.clear();
     this.saved = undefined;
     this.persist();
-    this.publish({ result, error: "", readyPending: false, inputPending: false });
+    this.publish({ result, state, error: "", readyPending: false, inputPending: false });
   }
 
   private updatePending() {
@@ -339,7 +349,15 @@ export class RealtimeBattle {
       const elapsed = this.elapsedMs();
       const strokes = this.strokes.filter(stroke => elapsed - stroke.elapsedMs < 800);
       this.strokes = [];
-      if (strokes.length) this.send("battle.strokes", { strokes }, Math.min(800, 900 - (elapsed - strokes[0].elapsedMs)));
+      const [first, second] = strokes;
+      if (first) {
+        if (second && second.elapsedMs - first.elapsedMs > 200) {
+          this.send("battle.strokes", { strokes: [first] }, Math.min(800, 900 - (elapsed - first.elapsedMs)));
+          this.send("battle.strokes", { strokes: [second] }, Math.min(800, 900 - (elapsed - second.elapsedMs)));
+        } else {
+          this.send("battle.strokes", { strokes }, Math.min(800, 900 - (elapsed - first.elapsedMs)));
+        }
+      }
     }
   };
 
@@ -356,36 +374,41 @@ export class RealtimeBattle {
   };
 
   private sendRequestedReady() {
-    const { room, self, state } = this.view;
+    const { room, state } = this.view;
     if (!this.readyRoomId || this.readyRoomId !== room?.battleId) return;
     if (state?.phase !== "waiting" || this.selfReady()) {
       this.readyRoomId = undefined;
       return;
     }
-    if (!state.players.some(player => player.userId !== self?.userId && player.connected)) return;
     if (this.send("battle.ready")) this.readyRoomId = undefined;
   }
 
+  private currentPlayer() {
+    return this.view.state?.players.find(player => player.userId === this.view.self?.userId);
+  }
+
   press = (value?: number) => {
-    const { state, self, inputPending } = this.view;
-    if (state?.phase !== "active" || !state.round || inputPending) return;
+    const { state, inputPending } = this.view;
+    const player = this.currentPlayer();
+    if (state?.phase !== "active" || !state.round || inputPending || player?.eliminated || player?.roundEligible === false) return;
     const ttl = state.phaseEndsAt && state.roundPhase !== "wait"
       ? Math.min(5000, Date.parse(state.phaseEndsAt) - this.serverNow()) : 5000;
     if (ttl <= 0) return;
     if (state.game === "reaction" && (state.roundPhase === "wait" || state.roundPhase === "signal")) {
       this.send("battle.reaction.tap", { round: state.round }, ttl);
     } else if (state.game === "memory" && state.roundPhase === "input" && value !== undefined) {
-      const index = state.players.find(player => player.userId === self?.userId)?.entered ?? 0;
+      const index = player?.entered ?? 0;
       this.send("battle.memory.press", { round: state.round, index, value }, ttl, index);
     }
   };
 
   stroke = (direction: 1 | -1) => {
     if (!this.saved || this.view.state?.game !== "shake" || this.view.state.phase !== "active"
-      || this.view.result || this.view.connection !== "connected" || !this.start || this.strokes.length >= 2) return;
+      || this.view.result || this.view.connection !== "connected" || this.currentPlayer()?.eliminated
+      || !this.start || this.strokes.length >= 2) return;
     const elapsedMs = this.elapsedMs();
     const last = this.saved.stroke;
-    if (last && (elapsedMs - last.elapsedMs < 180 || (this.view.state.rulesVersion === 2 && last.direction === direction))) return;
+    if (last && (elapsedMs - last.elapsedMs < 180 || (this.view.state.rulesVersion >= 2 && last.direction === direction))) return;
     const n = (last?.n ?? Math.max(0, this.saved.seq - 1) * 2) + 1;
     const stroke = { n, elapsedMs, direction };
     this.saved.stroke = stroke;
@@ -414,22 +437,4 @@ export class RealtimeBattle {
     this.view = emptyView;
     this.publish({});
   }
-}
-
-export function miniSnapshot(game: MiniGame, state: Snapshot, userId: string | undefined, now: number, roundResult?: RoundResult): MiniState {
-  const you = state.players.find(player => player.userId === userId);
-  const rival = state.players.find(player => player.userId !== userId);
-  const flash = state.flash;
-  const messages: Record<string, string> = {
-    false_start: "Фальстарт", timeout: "Время вышло", wrong_digit: "Неверная цифра",
-  };
-  const base = initialMiniState(game);
-  const phase = state.roundPhase === "resolved" ? "round" : state.roundPhase ?? base.phase;
-  return {
-    ...base, phase, round: state.round ?? base.round, length: state.length ?? base.length,
-    you: you?.score ?? 0, rival: rival?.score ?? 0, entered: you?.entered ?? 0, rivalEntered: rival?.entered ?? 0,
-    lit: phase === "watch" && flash && flash.round === state.round && now >= Date.parse(flash.showAt)
-      && now < Date.parse(flash.hideAt) ? flash.value : null,
-    message: phase === "round" && roundResult ? messages[roundResult.reason] ?? (roundResult.winnerId === userId ? "Раунд твой!" : "Раунд соперника") : "",
-  };
 }
