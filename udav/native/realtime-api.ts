@@ -6,13 +6,27 @@ export type Storage = {
 };
 
 export type Identity = { userId: string; name: string; rating: number };
-export type Profile = { id: string; name: string; bio: string; avatarAssetId: string | null; avatarUrl?: string; statusId?: string | null; rating: number; version: number };
+export type AvatarReference = { avatarAssetId?: string | null; avatarUrl?: string };
+export type PublicProfile = AvatarReference & { id: string; name: string; bio: string; statusId?: string | null; rating: number;
+  stats?: { wins: number; losses: number; draws: number; total: number }; showcase?: string[] };
+export type Profile = PublicProfile & { version: number };
+export type BattleMode = "friendly" | "ranked";
+export type CursorPage<T> = { items: T[]; nextCursor: string | null };
+export type RankEntry = AvatarReference & { userId: string; name: string; rating: number; rank: number };
+export type RankPage = CursorPage<RankEntry> & { self: RankEntry };
+export type HistoryOpponent = AvatarReference & { userId: string; name?: string };
+export type HistoryEntry = { id: string; game: Game; mode: BattleMode; outcome: "win" | "loss" | "draw" | "canceled";
+  finishedAt: string; score: number; ratingDelta: number; opponent: HistoryOpponent | null; opponents: HistoryOpponent[] };
+export type Achievement = { achievementId: string; name: string; description: string; art: string;
+  state: "locked" | "unlocked" | "unavailable"; current: number; target: number; unlockedAt: string | null };
+export type Showcase = { achievementIds: string[]; version: number };
+export type AchievementCollection = { items: Achievement[]; showcase: Showcase };
 export type ProfilePatch = Partial<Pick<Profile, "name" | "bio" | "avatarAssetId" | "statusId">>;
 export type AvatarUpload = { uploadId: string; url: string; fields: Record<string, string>; expiresAt: string };
 type Session = Identity & { accessToken: string; accessExpiresAt: string; refreshToken?: string };
 type SessionRecord = { refreshToken?: string; refreshKey?: string; refreshAt?: number; guestKey?: string; guestAt?: number };
 export type Room = {
-  battleId: string; code: string; expiresAt: string; game: Game; mode: "friendly";
+  battleId: string; code: string; expiresAt: string; game: Game; mode: BattleMode;
   rulesVersion: number; capacity?: number; playerIds: string[];
 };
 export type Player = {
@@ -21,14 +35,14 @@ export type Player = {
 };
 export type Flash = { round: number; index: number; value: number; showAt: string; hideAt: string };
 export type Snapshot = {
-  game: Game; mode: "friendly"; rulesVersion: number; phase: "waiting" | "countdown" | "active" | "finished";
+  game: Game; mode: BattleMode; rulesVersion: number; phase: "waiting" | "countdown" | "active" | "finished";
   startsAt?: string; capacity?: number; players: Player[]; lastAcceptedClientSeq: number;
   round?: number; roundLimit?: number; roundPhase?: "wait" | "signal" | "watch" | "input" | "resolved" | "finished";
   phaseEndsAt?: string; length?: number; flash?: Flash;
 };
 export type Result = {
   resultId: string; outcome: "win" | "draw" | "canceled"; winnerId: string | null;
-  finishReason: string; finishedAt: string; game: Game; rulesVersion?: number;
+  finishReason: string; finishedAt: string; game: Game; mode?: BattleMode; rulesVersion?: number;
   players: {
     userId: string; score: number; ratingBefore: number; ratingAfter: number; ratingDelta: number;
     eliminated?: boolean; name?: string; avatarUrl?: string; avatarAssetId?: string | null;
@@ -159,6 +173,7 @@ export function createRealtimeApi(options: ApiOptions) {
   }
 
   const getProfile = async () => rememberProfile(await authorized<Profile>("/v1/me"));
+  const pageQuery = (cursor?: string) => `?limit=20${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
 
   return {
     origin,
@@ -176,6 +191,11 @@ export function createRealtimeApi(options: ApiOptions) {
       return { userId: id, name, rating };
     },
     getProfile,
+    publicProfile: (id: string) => authorized<PublicProfile>(`/v1/users/${encodeURIComponent(id)}`),
+    leaderboard: (cursor?: string) => authorized<RankPage>(`/v1/leaderboard${pageQuery(cursor)}`),
+    history: (cursor?: string) => authorized<CursorPage<HistoryEntry>>(`/v1/me/battles${pageQuery(cursor)}`),
+    achievements: () => authorized<AchievementCollection>("/v1/me/achievements"),
+    updateShowcase: (body: Showcase) => authorized<Showcase>("/v1/me/showcase", { method: "PUT", body }),
     async updateProfile(version: number, patch: ProfilePatch) {
       return rememberProfile(await authorized<Profile>("/v1/me", { method: "PATCH", body: { ...patch, version } }));
     },
@@ -211,6 +231,7 @@ export function onlineError(error: unknown) {
     SESSION_CHANGED: "Сессия истекла. Открой новую комнату или войди по коду.",
     INVALID_AUTH_ORIGIN: "Этот адрес веб-приложения не разрешён сервером.",
     PROFILE_VERSION_CONFLICT: "Профиль обновился на другом устройстве. Нажми «Сохранить» ещё раз.",
+    SHOWCASE_VERSION_CONFLICT: "Витрина обновилась. Проверь её и повтори выбор.",
     INVALID_AVATAR_IMAGE: "Фото не прошло проверку. Выбери другое изображение.",
     AVATAR_UPLOAD_LIMIT: "Пока нельзя загрузить ещё фото. Попробуй позже.",
     AVATAR_UPLOAD_EXPIRED: "Загрузка просрочена. Попробуй сохранить ещё раз.",

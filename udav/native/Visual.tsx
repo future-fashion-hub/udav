@@ -20,8 +20,8 @@ export function FullImage({ source, width }: { source: ImageSourcePropType; widt
 export function ComicButton({ children, onPress, outline = false, style, disabled = false }: { disabled?: boolean; children: string; onPress: () => void; outline?: boolean; style?: ViewStyle }) {
   return <Pressable accessibilityRole="button" onPress={onPress} disabled={disabled} accessibilityState={{ disabled }} style={({ pressed }) => [v.button, disabled && { opacity: .55 }, outline && { backgroundColor: paper }, style, pressed && { transform: [{ scale: .97 }] }]}><Text style={v.buttonText}>{children}</Text></Pressable>;
 }
-export function Header({ points, onHome, onRank }: { points: number; onHome: () => void; onRank: () => void }) {
-  return <View style={v.header}><Pressable accessibilityRole="button" accessibilityLabel="На главную" onPress={onHome}><FullImage source={images.logo} width={112} /></Pressable><Pressable accessibilityRole="button" accessibilityLabel={`${points} очков — рейтинг`} onPress={onRank} style={v.score}><Text style={v.scoreText}>★ {points.toLocaleString("ru")}</Text></Pressable></View>;
+export function Header({ points, onHome, onRank }: { points?: number; onHome: () => void; onRank: () => void }) {
+  return <View style={v.header}><Pressable accessibilityRole="button" accessibilityLabel="На главную" onPress={onHome}><FullImage source={images.logo} width={112} /></Pressable><Pressable accessibilityRole="button" accessibilityLabel={points === undefined ? "Рейтинг" : `${points} очков — рейтинг`} onPress={onRank} style={v.score}><Text style={v.scoreText}>★ {points?.toLocaleString("ru") ?? "—"}</Text></Pressable></View>;
 }
 // Measure the row, not the PNG: Android can otherwise use the bitmap's intrinsic
 // dimensions when percentage width/aspectRatio participate in an auto-sized row.
@@ -38,11 +38,11 @@ export function DetailArt({ source }: { source: ImageSourcePropType }) {
 export function Navigation({ tab, bottom, onChange }: { tab: string; bottom: number; onChange: (tab: string) => void }) {
   return <View style={[v.nav, { height: 58 + bottom, paddingBottom: bottom }]}>{[["home", "Батлы"], ["rank", "Рейтинг"], ["profile", "Профиль"]].map(([id, label], index) => <Pressable key={id} accessibilityRole="button" accessibilityState={{ selected: id === tab }} onPress={() => onChange(id)} style={[v.navItem, tab === id && { backgroundColor: lime }]}><Svg width={27} height={27} viewBox="0 0 24 24"><Path d={navPaths[index]} fill={ink} /></Svg><Text style={v.navText}>{label}</Text></Pressable>)}</View>;
 }
-export function OpponentStats({ rating }: { rating: number }) {
-  return <View style={v.opponentStats}>{[[42, "Победы"], [17, "Поражения"], [rating.toLocaleString("ru"), "Рейтинг"]].map(([value, label]) => <View key={label} style={{ flex: 1, alignItems: "center" }}><Text style={v.opponentNumber}>{value}</Text><Text style={v.small}>{label}</Text></View>)}</View>;
+export function OpponentStats({ rating, wins = 42, losses = 17 }: { rating: number; wins?: number | string; losses?: number | string }) {
+  return <View style={v.opponentStats}>{[[wins, "Победы"], [losses, "Поражения"], [rating.toLocaleString("ru"), "Рейтинг"]].map(([value, label]) => <View key={label} style={{ flex: 1, alignItems: "center" }}><Text style={v.opponentNumber}>{value}</Text><Text style={v.small}>{label}</Text></View>)}</View>;
 }
 // The collection owns its scroll viewport: never nest this list in SheetBody.
-export function Collection({ pins, onSelect, onDone, notice }: { pins: number[]; onSelect: (id: number) => void; onDone: () => void; notice: string }) {
+export function Collection({ pins, onSelect, onDone, notice, states }: { pins: number[]; onSelect: (id: number) => void; onDone: () => void; notice: string; states?: { label: string; unlocked: boolean }[] }) {
   const [width, setWidth] = useState(0);
   const size = Math.max(0, (width - 18) / 2);
   return <View style={{ flex: 1, paddingHorizontal: 18 }} onLayout={event => setWidth(event.nativeEvent.layout.width - 36)}>
@@ -51,8 +51,8 @@ export function Collection({ pins, onSelect, onDone, notice }: { pins: number[];
       style={{ flexShrink: 1 }} contentContainerStyle={{ backgroundColor: paper, paddingBottom: 12 }} columnWrapperStyle={{ gap: 18 }}
       ListHeaderComponent={<><View style={v.counter}><Text style={v.counterText}>На витрине: {pins.length}/3</Text></View>{!!notice && <Text style={v.notice}>{notice}</Text>}</>}
       ListFooterComponent={<ComicButton onPress={onDone}>Готово</ComicButton>}
-      renderItem={({ item, index: id }) => <Pressable accessibilityRole="button" accessibilityLabel={item.name} accessibilityState={{ selected: pins.includes(id) }} onPress={() => onSelect(id)} style={[v.tile, { width: size, height: size, marginBottom: 18 }, pins.includes(id) && v.selectedTile]}>
-        <Image source={stickers[id]} style={{ width: Math.max(0, size - 16), height: Math.max(0, size - 16) }} resizeMode="contain" fadeDuration={0} />
+      renderItem={({ item, index: id }) => <Pressable accessibilityRole="button" accessibilityLabel={`${item.name} ${states?.[id]?.label ?? ""}`.trim()} accessibilityState={{ selected: pins.includes(id) }} onPress={() => onSelect(id)} style={[v.tile, { width: size, height: size, marginBottom: 18 }, pins.includes(id) && v.selectedTile]}>
+        <Image source={stickers[id]} style={{ width: Math.max(0, size - 16), height: Math.max(0, size - 16), opacity: states && !states[id]?.unlocked ? .48 : 1 }} resizeMode="contain" fadeDuration={0} />
         {pins.includes(id) && <View style={v.slot}><Text style={v.slotText}>{pins.indexOf(id) + 1}</Text></View>}
       </Pressable>} />}
   </View>;

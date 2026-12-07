@@ -5,6 +5,8 @@ import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame }
 import { OnlineBattle, preloadOnlineGuest } from "./OnlineBattle";
 import { RealtimeOnline, nativeGuestAccount, realtimeEnabled, resumeNativeBattle } from "./RealtimeOnline";
 import { useGuestAccount } from "./use-guest-account";
+import { achievementProgress, historyLabel, progressAvatar, useOnlineProgress, usePublicProgress } from "./use-online-progress";
+import type { AvatarReference } from "./realtime-api";
 import { useAvatarPhoto } from "./use-avatar-photo";
 import { saveOnlineProfile } from "./profile-upload";
 import { apiBase } from "./mvp-api";
@@ -66,12 +68,13 @@ function UdavApp() {
   }
   function toggleAchievement() {
     setPinNotice("");
+    if (realtimeEnabled) { void remote.togglePin(achievement).then(setPinNotice); return; }
     if (pins.includes(achievement))
       setPins((v) => v.filter((n) => n !== achievement));
     else if (pins.length < 3) setPins((v) => [...v, achievement]);
     else setPinNotice("На витрине только 3 места. Сними один стикер.");
   }
-  const [selectedPlayer, setSelectedPlayer] = useState({
+  const [selectedPlayer, setSelectedPlayer] = useState<{name: string; points: number; userId?: string; avatar?: AvatarReference}>({
     name: "Саша",
     points: 1480,
   });
@@ -82,12 +85,20 @@ function UdavApp() {
       { won: true, time: "Вчера, 21:42", opponent: "Саша" },
       { won: false, time: "Вчера, 20:15", opponent: "Аня Анаконда" },
     ]),
-    [pins, setPins] = useState([0, 1, 3]),
+    [localPins, setPins] = useState([0, 1, 3]),
     [you, setYou] = useState(0),
     [rival, setRival] = useState(0),
     [playing, setPlaying] = useState(false),
     [result, setResult] = useState<boolean | null>(null),
     [sensor, setSensor] = useState(false);
+  const remote = useOnlineProgress(realtimeEnabled ? nativeGuestAccount.api : undefined, guest.known, tab, achievements);
+  const opponent = usePublicProgress(nativeGuestAccount.api, sheet === "player" ? selectedPlayer.userId : undefined);
+  const pins = realtimeEnabled ? remote.pins : localPins;
+  const headerPoints = realtimeEnabled ? remote.profile.data?.rating ?? guest.account?.rating : points;
+  const onlineAvatar = (player: AvatarReference) => {
+    const ref = progressAvatar(player, nativeGuestAccount.api.origin);
+    return ref.url ? { uri: ref.url } : [images.me, stickers[0], stickers[1]][ref.builtin] ?? images.me;
+  };
   const done = useRef(false),
     progress = useRef(0),
     lastShake = useRef(0);
@@ -128,6 +139,7 @@ function UdavApp() {
       const { settings, identity } = await saveOnlineProfile(nativeGuestAccount.api, draft, previous, avatarPhoto.photo);
       saveProfile(settings);
       avatarPhoto.clear();
+      remote.refresh();
       return identity;
     });
   }
@@ -310,10 +322,10 @@ function UdavApp() {
   const shakeFinished = tab === "battle" && result !== null;
   const homeHeader = <View style={{ height: homeWidth * 230 / 852, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
         <FullImage source={images.logo} width={homeWidth * .34} />
-        <Pressable accessibilityLabel={`${points} очков — рейтинг`} onPress={() => go("rank")}
+        <Pressable accessibilityLabel="Рейтинг" onPress={() => go("rank")}
           style={[v.score, { maxWidth: homeWidth * .44, borderWidth: 2, borderRadius: 12, boxShadow: "1px 1.5px 0 #17120e, 2px 3px 0 #17120e", paddingHorizontal: 9, paddingVertical: 5 }]}>
           <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={1.25}
-            style={v.scoreText}>★ {points.toLocaleString("ru")}</Text>
+            style={v.scoreText}>★ {headerPoints?.toLocaleString("ru") ?? "—"}</Text>
         </Pressable>
         <Pressable accessibilityLabel="Мой профиль" onPress={() => go("profile")}><Image source={avatarSource} style={{ width: homeWidth * .15, height: homeWidth * .15, borderRadius: homeWidth }} /></Pressable>
       </View>;
@@ -336,36 +348,65 @@ function UdavApp() {
       <View style={{ height: 62, marginBottom: 8 }}><Header points={points} onHome={() => go("home")} onRank={() => go("rank")} /></View>
       <BattleScreen width={width - 40} you={you} rival={rival} opponent={battleOpponent} avatar={avatarSource} result={result} paused={!sensor} onReplay={start} onHistory={() => exitBattle("profile")} onExit={() => exitBattle()} />
     </View> : <ScrollView key={tab} contentContainerStyle={[v.content, { paddingTop: top }]}>
-      <Header points={points} onHome={() => go("home")} onRank={() => go("rank")} />
+      <Header points={headerPoints} onHome={() => go("home")} onRank={() => go("rank")} />
       {tab === "rank" && <>
-        <Text style={[v.eyebrow, { marginTop: 0 }]}>ЛИГА ТРЯСКИ</Text><Text style={[v.title, { marginTop: 0, marginBottom: 2 }]}>Кто главный трясун?</Text><Text style={[v.body, { marginBottom: 0 }]}>Победа +25 · Поражение −25</Text>
+        <Text style={[v.eyebrow, { marginTop: 0 }]}>ЛИГА ТРЯСКИ</Text><Text style={[v.title, { marginTop: 0, marginBottom: 2 }]}>Кто главный трясун?</Text>
+        {realtimeEnabled ? <>
+          {!remote.enabled && <ComicButton onPress={guest.open}>Открыть гостевой аккаунт</ComicButton>}
+          {remote.rank.busy && !remote.rank.data && <Text style={v.note}>Загружаем рейтинг…</Text>}
+          <View style={v.ranking}>{remote.rankedRows.map(row => {
+            const self = row.userId === remote.self?.userId;
+            return <Pressable key={row.userId} accessibilityRole="button" onPress={() => {
+              if (self) go("profile"); else { setSelectedPlayer({ name: row.name, points: row.rating, userId: row.userId, avatar: row }); openSheet("player"); }
+            }} style={[v.rankRow, { backgroundColor: self ? lime : undefined }]}>
+              {row.rank <= 3 ? <Image source={cups[row.rank - 1]} style={v.rankCup} /> : <Text style={v.rankNumber}>{row.rank}</Text>}
+              <Image source={onlineAvatar(row)} style={v.avatar} /><View style={{ flex: 1 }}><Text style={v.rankName}>{row.name}</Text>{self && <Text style={v.rankSub}>Это ты</Text>}</View><Text style={v.rankPoints}>{row.rating.toLocaleString("ru")}</Text>
+            </Pressable>;
+          })}</View>
+          {!!remote.rank.error && <><Text style={v.note}>{remote.rank.error}</Text><ComicButton outline onPress={remote.refresh}>Повторить</ComicButton></>}
+          {remote.rank.data?.nextCursor && <ComicButton outline disabled={remote.rank.pending || remote.rank.busy} onPress={() => void remote.rank.more()}>Показать ещё</ComicButton>}
+        </> : <><Text style={[v.body, { marginBottom: 0 }]}>Победа +25 · Поражение −25</Text>
         <View style={v.ranking}>{[{ name: "Тряси_и_плачь", points: 2180 }, { name: "Аня Анаконда", points: 1925 }, { name: "Саша", points: 1480 }, { name, points, self: true }].sort((a, b) => b.points - a.points).map((player, index) => <Pressable key={player.self ? "self" : player.name} accessibilityRole="button" onPress={() => { if (player.self) go("profile"); else { setSelectedPlayer(player); openSheet("player"); } }} style={[v.rankRow, { backgroundColor: player.self ? lime : ["#f2e5ff", "#eee9e2", "#f2ddc7"][index] }]}>
           {index < 3 ? <Image source={cups[index]} style={v.rankCup} /> : <Text style={v.rankNumber}>{index + 1}</Text>}
           <Image source={player.self ? avatarSource : images.sasha} style={v.avatar} />
           <View style={{ flex: 1 }}><Text style={v.rankName}>{player.name}</Text>{player.self && <Text style={v.rankSub}>Это ты. Красавчик!</Text>}</View><Text style={v.rankPoints}>{player.points.toLocaleString("ru")}</Text>
-        </Pressable>)}</View><Text style={v.note}>Демонстрационный рейтинг</Text>
+        </Pressable>)}</View><Text style={v.note}>Демонстрационный рейтинг</Text></>}
       </>}
       {tab === "profile" && <>
         <View style={v.profileTop}><View style={v.avatarWrap}><Image source={avatarSource} style={v.profileAvatar} /><Image source={images.crown} style={v.crown} /><Pressable accessibilityLabel="Редактировать профиль" onPress={() => openSheet("edit")} style={v.edit}><SvgXml xml={pencilXml} width={22} height={22} color={ink} /></Pressable></View><Text style={[v.eyebrow, { marginTop: 0, textAlign: "center" }]}>{profileStatuses[status].toLocaleUpperCase("ru")}</Text><Text style={v.profileName}>{name}</Text><Text style={[v.body, { textAlign: "center", marginBottom: 0 }]}>{bio}</Text></View>
-        <View style={v.stats}>{[[history.filter(m => m.won).length, "Побед"], [points, "Очков"], [history.length, "Батлов"]].map(([value, label], index) => <View key={label} style={[v.stat, index === 1 && v.statMiddle]}><Text style={v.statNumber}>{value}</Text><Text style={v.small}>{label}</Text></View>)}</View>
+        <View style={v.stats}>{[[realtimeEnabled ? remote.profile.data?.stats?.wins ?? "—" : history.filter(m => m.won).length, "Побед"], [headerPoints ?? "—", "Очков"], [realtimeEnabled ? remote.profile.data?.stats?.total ?? "—" : history.length, "Батлов"]].map(([value, label], index) => <View key={label} style={[v.stat, index === 1 && v.statMiddle]}><Text style={v.statNumber}>{value}</Text><Text style={v.small}>{label}</Text></View>)}</View>
         {realtimeEnabled && <View style={guestStyles.card}>
-          {guest.account ? <>
+          {guest.account || remote.profile.data ? <>
             <Text style={v.small}>Гостевой аккаунт</Text>
-            <Text style={v.historyName}>{guest.account.name}</Text>
-            <Text style={v.small}>{guest.account.rating.toLocaleString("ru")} очков онлайн</Text>
+            <Text style={v.historyName}>{remote.profile.data?.name ?? guest.account?.name}</Text>
+            <Text style={v.small}>{headerPoints?.toLocaleString("ru") ?? "—"} очков онлайн</Text>
           </> : <ComicButton outline style={guestStyles.button} onPress={guest.open}>
             {guest.known ? "Открыть гостевой аккаунт" : "Создать гостевой аккаунт"}
           </ComicButton>}
         </View>}
-        <Text style={v.h2}>На витрине</Text><Showcase ids={pins} onSelect={id => showAchievement(id)} /><ComicButton outline style={{ marginTop: 0, marginBottom: 0 }} onPress={() => openSheet("achievements")}>{`Выбрать достижения · ${pins.length}/3`}</ComicButton>
-        <Text style={v.h2}>История батлов</Text>{history.length === 0 ? <View style={{ paddingVertical: 12 }}><Text style={[v.body, { textAlign: "center" }]}>Пока тихо. Самое время пошуметь!</Text><ComicButton onPress={() => go("home")}>Найти соперника</ComicButton></View> : history.map((match, index) => <View key={index} style={v.history}><Image source={images.sasha} style={v.historyAvatar} /><View style={{ flex: 1 }}><Text style={v.historyName}>{match.opponent || "Саша"}</Text><Text style={v.historySub}>{match.won ? "Победа!" : "Реванш ещё будет"} · {match.time}{match.game && match.game !== "shake" ? ` · ${games.find(game => game.id === match.game)?.name}` : ""}</Text></View><Text style={v.historyName}>{formatBattleDelta(match.delta ?? (match.won ? 25 : -15))}</Text></View>)}
+        <Text style={v.h2}>На витрине</Text>
+        {realtimeEnabled && (remote.profile.error || remote.collection.error) && <><Text style={v.note}>{remote.profile.error || remote.collection.error}</Text><ComicButton outline onPress={remote.refresh}>Повторить</ComicButton></>}
+        <Showcase ids={pins} onSelect={id => showAchievement(id)} /><ComicButton outline style={{ marginTop: 0, marginBottom: 0 }} onPress={() => openSheet("achievements")}>{`Выбрать достижения · ${pins.length}/3`}</ComicButton>
+        <Text style={v.h2}>История батлов</Text>{realtimeEnabled ? <>
+          {!remote.enabled && <Text style={v.note}>Открой гостевой аккаунт, чтобы увидеть историю.</Text>}
+          {remote.history.busy && !remote.history.data && <Text style={v.note}>Загружаем историю…</Text>}
+          {remote.history.data?.items.map(item => {
+            const row = historyLabel(item);
+            return <View style={v.history} key={item.id}><Image source={onlineAvatar(row.avatar ?? {})} style={v.historyAvatar} />
+              <View style={{ flex: 1 }}><Text style={v.historyName}>{row.opponent}</Text><Text style={v.historySub}>{row.detail}</Text></View>
+              <Text style={v.historyName}>{formatBattleDelta(item.ratingDelta)}</Text></View>;
+          })}
+          {remote.history.data?.items.length === 0 && <Text style={v.note}>Здесь появятся сыгранные батлы.</Text>}
+          {!!remote.history.error && <><Text style={v.note}>{remote.history.error}</Text><ComicButton outline onPress={remote.refresh}>Повторить</ComicButton></>}
+          {remote.history.data?.nextCursor && <ComicButton outline disabled={remote.history.pending || remote.history.busy} onPress={() => void remote.history.more()}>Показать ещё</ComicButton>}
+        </> : history.length === 0 ? <View style={{ paddingVertical: 12 }}><Text style={[v.body, { textAlign: "center" }]}>Пока тихо. Самое время пошуметь!</Text><ComicButton onPress={() => go("home")}>Найти соперника</ComicButton></View> : history.map((match, index) => <View key={index} style={v.history}><Image source={images.sasha} style={v.historyAvatar} /><View style={{ flex: 1 }}><Text style={v.historyName}>{match.opponent || "Саша"}</Text><Text style={v.historySub}>{match.won ? "Победа!" : "Реванш ещё будет"} · {match.time}{match.game && match.game !== "shake" ? ` · ${games.find(game => game.id === match.game)?.name}` : ""}</Text></View><Text style={v.historyName}>{formatBattleDelta(match.delta ?? (match.won ? 25 : -15))}</Text></View>)}
       </>}
     </ScrollView>}
     {(tab !== "battle" || shakeFinished) && <Navigation tab={tab === "games" || tab === "mini" || shakeFinished ? "home" : tab} bottom={bottom} onChange={go} />}
     {online && (realtimeEnabled
-      ? <RealtimeOnline onClose={() => setOnline(false)} onNavigate={go} avatar={avatarSource} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />
+      ? <RealtimeOnline onClose={() => setOnline(false)} onNavigate={go} onFinished={remote.afterBattle} avatar={avatarSource} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />
       : <OnlineBattle onClose={() => setOnline(false)} width={width} height={viewportHeight} top={top} bottom={insets.bottom + 4} />)}
-    {realtimeEnabled && guest.visible && !online && !sheet && (tab === "home" || tab === "profile") &&
+    {realtimeEnabled && guest.visible && !online && !sheet && (tab === "home" || tab === "profile" || tab === "rank") &&
       <Modal visible transparent animationType="slide" onRequestClose={dismissGuest}>
         <KeyboardAvoidingView style={v.overlay} behavior={Platform.OS === "ios" ? "padding" : undefined}>
           <Pressable style={StyleSheet.absoluteFill} onPress={dismissGuest} accessibilityLabel="Закрыть окно" />
@@ -394,13 +435,27 @@ function UdavApp() {
         <Pressable style={StyleSheet.absoluteFill} accessibilityLabel="Закрыть окно" onPress={() => openSheet("")} />
         <View style={[v.sheet, { height: sheet === "achievements" ? height * .88 : undefined, maxHeight: height * (sheet === "achievements" ? .88 : .82), marginBottom: Platform.OS === "android" ? insets.bottom : 0 }]}>
           <Pressable accessibilityLabel="Закрыть окно" onPress={() => openSheet("")} style={v.handleZone}><View style={v.handle} /></Pressable><Text style={v.sheetTitle}>{sheetTitle}</Text>
-          {sheet === "achievements" ? <Collection pins={pins} onSelect={id => showAchievement(id, "achievements")} onDone={() => openSheet("")} notice={pinNotice} /> : <SheetBody>
+          {sheet === "achievements" ? <Collection pins={pins} onSelect={id => showAchievement(id, "achievements")} onDone={() => openSheet("")}
+            notice={pinNotice || remote.collection.error} states={realtimeEnabled ? remote.achievements.map(item => ({ label: achievementProgress(item), unlocked: item?.state === "unlocked" })) : undefined} /> : <SheetBody>
             {(sheet === "challenge" || sheet === "player") && <>
-              <Image source={images.sasha} style={[v.sheetAvatar, { height: 65 * 197 / 169 }]} /><Text style={v.sheetH2}>{sheet === "player" ? selectedPlayer.name : "Ну что, вздёрнем?"}</Text><OpponentStats rating={sheet === "player" ? selectedPlayer.points : 1480} /><Showcase ids={[0, 1, 3]} onSelect={id => showAchievement(id, sheet)} />
+              <Image source={sheet === "player" && selectedPlayer.userId ? onlineAvatar(opponent.data ?? selectedPlayer.avatar ?? {}) : images.sasha} style={[v.sheetAvatar, { height: 65 * 197 / 169 }]} />
+              <Text style={v.sheetH2}>{sheet === "player" ? opponent.data?.name ?? selectedPlayer.name : "Ну что, вздёрнем?"}</Text>
+              {sheet === "player" && selectedPlayer.userId && <Text style={v.note}>{opponent.error || opponent.data?.bio}</Text>}
+              <OpponentStats rating={sheet === "player" ? opponent.data?.rating ?? selectedPlayer.points : 1480}
+                wins={sheet === "player" && selectedPlayer.userId ? opponent.data?.stats?.wins ?? "—" : undefined}
+                losses={sheet === "player" && selectedPlayer.userId ? opponent.data?.stats?.losses ?? "—" : undefined} />
+              <Showcase ids={sheet === "player" && selectedPlayer.userId ? remote.showcasePins(opponent.data?.showcase) : [0, 1, 3]} onSelect={id => showAchievement(id, sheet)} />
               {sheet === "challenge" && <Text style={[v.body, { textAlign: "center", fontWeight: "700" }]}>Победа +25 · Поражение −25</Text>}
-              <ComicButton onPress={showGames}>{sheet === "player" ? "Батл" : "Начать батл"}</ComicButton>
+              {(sheet !== "player" || !selectedPlayer.userId) && <ComicButton onPress={showGames}>{sheet === "player" ? "Батл" : "Начать батл"}</ComicButton>}
             </>}
-            {sheet === "achievement" && <><DetailArt source={stickers[achievement]} /><Text style={v.detailTitle}>{achievements[achievement].name}</Text><Text style={[v.body, { textAlign: "center" }]}>{achievements[achievement].desc}</Text>{achievementBack !== "challenge" && <><Text style={v.notice}>{pinNotice}</Text><ComicButton onPress={toggleAchievement}>{pins.includes(achievement) ? "Снять с витрины" : "Выставить на витрину"}</ComicButton></>}<ComicButton outline style={{ backgroundColor: "#f1e7db" }} onPress={() => openSheet(achievementBack)}>Назад</ComicButton></>}
+            {sheet === "achievement" && <><DetailArt source={stickers[achievement]} />
+              <Text style={v.detailTitle}>{remote.achievements[achievement]?.name ?? achievements[achievement].name}</Text>
+              <Text style={[v.body, { textAlign: "center" }]}>{remote.achievements[achievement]?.description ?? achievements[achievement].desc}</Text>
+              {realtimeEnabled && achievementBack !== "player" && <Text style={v.note}>{achievementProgress(remote.achievements[achievement]) || (remote.collection.busy ? "Загружаем…" : remote.collection.error || "Прогресс пока недоступен")}</Text>}
+              {achievementBack !== "challenge" && achievementBack !== "player" && <><Text style={v.notice}>{pinNotice}</Text>
+                <ComicButton disabled={realtimeEnabled && (remote.savingPins || remote.collection.busy || remote.achievements[achievement]?.state !== "unlocked")}
+                  onPress={toggleAchievement}>{pins.includes(achievement) ? "Снять с витрины" : "Выставить на витрину"}</ComicButton></>}
+              <ComicButton outline style={{ backgroundColor: "#f1e7db" }} onPress={() => openSheet(achievementBack)}>Назад</ComicButton></>}
             {sheet === "invite" && <Text style={v.note}>Приглашения по коду доступны после подключения к серверу.</Text>}
             {sheet === "edit" && <>
               {profileFields(profileDraft, setProfileDraft, guest.busy)}

@@ -47,11 +47,13 @@ export function resumeNativeBattle() {
   return match.restore();
 }
 
-export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, onNavigate }: {
+export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, onNavigate, onFinished }: {
   width: number; height: number; top: number; bottom: number; avatar: ImageSourcePropType;
-  onClose: () => void; onNavigate: (tab: string) => void;
+  onClose: () => void; onNavigate: (tab: string) => void; onFinished: (id: string) => void;
 }) {
   const view = useRealtimeBattle(match);
+  const finishedId = view.result?.resultId;
+  useEffect(() => { if (finishedId) onFinished(finishedId); }, [finishedId, onFinished]);
   const [step, setStep] = useState<Step>("choice");
   const [game, setGame] = useState<Game>("reaction");
   const [capacity, setCapacity] = useState(() => defaultRoomCapacity("reaction", groupRounds));

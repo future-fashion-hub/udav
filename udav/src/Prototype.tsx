@@ -4,6 +4,8 @@ import { isBattlePreviewUrl } from "./WebBattlePreview";
 import { defaultProfile, initialProfileRegistration, profileAvatars, profileStatuses, profileStorageKey, readProfile, type ProfileSettings } from "../native/profile-options";
 import { formatBattleDelta, games, localBattlePoints, type Game, type MiniGame } from "../native/mini-battle";
 import { useGuestAccount } from "../native/use-guest-account";
+import { achievementProgress, historyLabel, progressAvatar, useOnlineProgress, usePublicProgress } from "../native/use-online-progress";
+import type { AvatarReference } from "../native/realtime-api";
 import { saveOnlineProfile } from "../native/profile-upload";
 import { useAvatarPhoto } from "./use-avatar-photo";
 import { Icon } from "@mdi/react";
@@ -231,7 +233,7 @@ export default function Prototype() {
       { won: true, time: "Вчера, 21:42", opponent: "Саша" },
       { won: false, time: "Вчера, 20:15", opponent: "Аня Анаконда" },
     ]),
-    [pins, setPins] = useState([0, 1, 3]),
+    [localPins, setPins] = useState([0, 1, 3]),
     [you, setYou] = useState(0),
     [rival, setRival] = useState(0),
     [result, setResult] = useState<boolean | null>(null),
@@ -250,7 +252,14 @@ export default function Prototype() {
   const [online, setOnline] = useState(isBattlePreviewUrl);
   const guestEnabled = webRealtimeEnabled && !isBattlePreviewUrl();
   const guest = useGuestAccount(guestEnabled, webGuestAccount);
-  const guestSheetOpen = guestEnabled && guest.visible && !online && !sheet && (tab === "home" || tab === "profile");
+  const remote = useOnlineProgress(guestEnabled ? webGuestAccount.api : undefined, guest.known, tab, achievements);
+  const pins = guestEnabled ? remote.pins : localPins;
+  const headerPoints = guestEnabled ? remote.profile.data?.rating ?? guest.account?.rating : points;
+  const onlineAvatar = (player: AvatarReference) => {
+    const ref = progressAvatar(player, webGuestAccount.api.origin);
+    return ref.url ?? a(profileAvatars[ref.builtin]?.art ?? "avatar-me");
+  };
+  const guestSheetOpen = guestEnabled && guest.visible && !online && !sheet && (tab === "home" || tab === "profile" || tab === "rank");
   useEffect(() => {
     if (!webRealtimeEnabled || isBattlePreviewUrl()) return;
     let mounted = true;
@@ -277,6 +286,7 @@ export default function Prototype() {
       const { settings, identity } = await saveOnlineProfile(webGuestAccount.api, draft, previous, avatarPhoto.photo);
       saveProfile(settings);
       avatarPhoto.clear();
+      remote.refresh();
       return identity;
     });
   }
@@ -354,6 +364,7 @@ export default function Prototype() {
     setSheet("achievement");
   }
   function toggleAchievement() {
+    if (guestEnabled) { void remote.togglePin(achievement).then(setPinNotice); return; }
     if (pins.includes(achievement)) {
       setPins((v) => v.filter((n) => n !== achievement));
       setPinNotice("");
@@ -363,10 +374,11 @@ export default function Prototype() {
     } else setPinNotice("На витрине только 3 места. Сними один стикер.");
   }
   const [pinNotice, setPinNotice] = useState("");
-  const [selectedPlayer, setSelectedPlayer] = useState({
+  const [selectedPlayer, setSelectedPlayer] = useState<{name: string; points: number; userId?: string; avatar?: string}>({
     name: "Саша",
     points: 1480,
   });
+  const opponent = usePublicProgress(webGuestAccount.api, sheet === "player" ? selectedPlayer.userId : undefined);
   const shell = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const screen = shell.current?.closest("[data-phone-screen]");
@@ -517,10 +529,10 @@ export default function Prototype() {
                 </button>
                 <button
                   className="hotspot points-hotspot"
-                  aria-label={`${points} очков — рейтинг`}
+                  aria-label="Рейтинг"
                   onClick={() => go("rank")}
                 >
-                  <span className="score-value"><b aria-hidden="true">★</b> {points.toLocaleString("ru")}</span>
+                  <span className="score-value"><b aria-hidden="true">★</b> {headerPoints?.toLocaleString("ru") ?? "—"}</span>
                 </button>
               </div>;
   const shakeFinished = tab === "battle" && result !== null;
@@ -634,15 +646,31 @@ export default function Prototype() {
                 <button aria-label="На главную" onClick={() => go("home")}>
                   <img src={a("logo")} alt="УДАВ" />
                 </button>
-                <button className="score score-value" aria-label={`${points} очков — рейтинг`} onClick={() => go("rank")}>
-                  ★ {points.toLocaleString("ru")}
+                <button className="score score-value" aria-label="Рейтинг" onClick={() => go("rank")}>
+                  ★ {headerPoints?.toLocaleString("ru") ?? "—"}
                 </button>
               </header>
               {tab === "rank" && (
                 <>
                   <p className="eyebrow">ЛИГА ТРЯСКИ</p>
                   <h1>Кто главный трясун?</h1>
-                  <p>Победа +25 · Поражение −25</p>
+                  {guestEnabled ? <>
+                    {!remote.enabled && <button className="primary" onClick={guest.open}>Открыть гостевой аккаунт</button>}
+                    {remote.rank.busy && !remote.rank.data && <p role="status">Загружаем рейтинг…</p>}
+                    <div className="ranking">{remote.rankedRows.map(row => {
+                      const self = row.userId === remote.self?.userId;
+                      const avatar = onlineAvatar(row);
+                      return <button key={row.userId} className={`rank-row${self ? " is-me" : ""}`} onClick={() => {
+                        if (self) go("profile"); else { setSelectedPlayer({ name: row.name, points: row.rating, userId: row.userId, avatar }); setSheet("player"); }
+                      }}>
+                        {row.rank <= 3 ? <img className="rank-cup" src={a(["cup-gold", "cup-silver", "cup-bronze"][row.rank - 1])} alt={`${row.rank} место`} /> : <b className="rank-position">{row.rank}</b>}
+                        <img src={avatar} alt="" onError={event => { if (!event.currentTarget.src.endsWith("avatar-me.png?v=11")) event.currentTarget.src = a("avatar-me"); }} />
+                        <strong>{row.name}{self && <small>Это ты</small>}</strong><b className="rank-points">{row.rating.toLocaleString("ru")}</b>
+                      </button>;
+                    })}</div>
+                    {!!remote.rank.error && <p role="status">{remote.rank.error} <button className="outline" onClick={remote.refresh}>Повторить</button></p>}
+                    {remote.rank.data?.nextCursor && <button className="outline" disabled={remote.rank.pending || remote.rank.busy} onClick={() => void remote.rank.more()}>Показать ещё</button>}
+                  </> : <><p>Победа +25 · Поражение −25</p>
                   <div className="ranking">
                     {[
                       { name: "Тряси_и_плачь", points: 2180 },
@@ -690,7 +718,7 @@ export default function Prototype() {
                         </button>
                       ))}
                   </div>
-                  <p className="note">Демонстрационный рейтинг</p>
+                  <p className="note">Демонстрационный рейтинг</p></>}
                 </>
               )}
               {tab === "profile" && (
@@ -716,26 +744,27 @@ export default function Prototype() {
                     <p>{bio}</p>
                   </div>
                   {guestEnabled && <section className="guest-account-card" aria-label="Гостевой аккаунт">
-                    {guest.account ? <>
+                    {guest.account || remote.profile.data ? <>
                       <p>Гостевой аккаунт</p>
-                      <strong>{guest.account.name}</strong>
-                      <span>{guest.account.rating.toLocaleString("ru")} очков онлайн</span>
+                      <strong>{remote.profile.data?.name ?? guest.account?.name}</strong>
+                      <span>{headerPoints?.toLocaleString("ru") ?? "—"} очков онлайн</span>
                     </> : <button className="outline" onClick={guest.open}>
                       {guest.known ? "Открыть гостевой аккаунт" : "Создать гостевой аккаунт"}
                     </button>}
                   </section>}
                   <div className="stats">
                     <div>
-                      <b>{matches.filter((m) => m.won).length}</b>Побед
+                      <b>{guestEnabled ? remote.profile.data?.stats?.wins ?? "—" : matches.filter((m) => m.won).length}</b>Побед
                     </div>
                     <div>
-                      <b>{points}</b>Очков
+                      <b>{headerPoints ?? "—"}</b>Очков
                     </div>
                     <div>
-                      <b>{matches.length}</b>Батлов
+                      <b>{guestEnabled ? remote.profile.data?.stats?.total ?? "—" : matches.length}</b>Батлов
                     </div>
                   </div>
                   <h2 className="profile-section-title">На витрине</h2>
+                  {guestEnabled && (remote.profile.error || remote.collection.error) && <p role="status">{remote.profile.error || remote.collection.error} <button className="outline" onClick={remote.refresh}>Повторить</button></p>}
                   <Stickers ids={pins} onSelect={(i) => showAchievement(i)} />
                   <button
                     className="outline"
@@ -747,7 +776,18 @@ export default function Prototype() {
                     Выбрать достижения · {pins.length}/3
                   </button>
                   <h2 className="profile-section-title">История батлов</h2>
-                  {matches.length === 0 ? (
+                  {guestEnabled ? <>
+                    {!remote.enabled && <p>Открой гостевой аккаунт, чтобы увидеть историю.</p>}
+                    {remote.history.busy && !remote.history.data && <p role="status">Загружаем историю…</p>}
+                    {remote.history.data?.items.map(item => {
+                      const row = historyLabel(item);
+                      return <div className="history-row" key={item.id}><img src={onlineAvatar(row.avatar ?? {})} alt="" />
+                        <strong>{row.opponent}<small>{row.detail}</small></strong><b>{formatBattleDelta(item.ratingDelta)}</b></div>;
+                    })}
+                    {remote.history.data?.items.length === 0 && <p>Здесь появятся сыгранные батлы.</p>}
+                    {!!remote.history.error && <p role="status">{remote.history.error} <button className="outline" onClick={remote.refresh}>Повторить</button></p>}
+                    {remote.history.data?.nextCursor && <button className="outline" disabled={remote.history.pending || remote.history.busy} onClick={() => void remote.history.more()}>Показать ещё</button>}
+                  </> : matches.length === 0 ? (
                     <div className="empty">
                       <p className="empty-copy">
                         Пока тихо. Самое время пошуметь!
@@ -800,7 +840,7 @@ export default function Prototype() {
           <button className="outline" type="button" disabled={guest.busy} onClick={() => { avatarPhoto.clear(); guest.dismiss(); }}>Позже</button>
         </form>
       </BottomSheet>
-      {online && <WebOnlineBattle onClose={() => setOnline(false)} onNavigate={go} avatar={avatarUrl}
+      {online && <WebOnlineBattle onClose={() => setOnline(false)} onNavigate={go} avatar={avatarUrl} onFinished={remote.afterBattle}
         duelHeader={(rating, exit) => <header className="inner-header battle-fixed-header">
           <button aria-label="На главную" onClick={exit}><img src={a("logo")} alt="УДАВ" /></button>
           <span className="score score-value">★ {rating.toLocaleString("ru")}</span>
@@ -891,11 +931,11 @@ export default function Prototype() {
                 {achievements.map((b, i) => (
                   <button
                     key={b.art}
-                    aria-label={b.name}
+                    aria-label={`${remote.achievements[i]?.name ?? b.name} ${achievementProgress(remote.achievements[i])}`.trim()}
                     aria-pressed={pins.includes(i)}
                     onClick={() => showAchievement(i, "achievements")}
                   >
-                    <img src={a(b.art)} alt="" />
+                    <img src={a(b.art)} alt="" style={guestEnabled && remote.achievements[i]?.state !== "unlocked" ? { opacity: .48 } : undefined} />
                     {pins.includes(i) && (
                       <span className="sticker-slot">
                         {pins.indexOf(i) + 1}
@@ -912,14 +952,15 @@ export default function Prototype() {
           {sheet === "achievement" && (
             <div className="achievement-detail">
               <img src={a(achievements[achievement].art)} alt="" />
-              <h2>{achievements[achievement].name}</h2>
-              <p>{achievements[achievement].desc}</p>
-              {achievementBack !== "challenge" && (
+              <h2>{remote.achievements[achievement]?.name ?? achievements[achievement].name}</h2>
+              <p>{remote.achievements[achievement]?.description ?? achievements[achievement].desc}</p>
+              {guestEnabled && achievementBack !== "player" && <p>{achievementProgress(remote.achievements[achievement]) || (remote.collection.busy ? "Загружаем…" : remote.collection.error || "Прогресс пока недоступен")}</p>}
+              {achievementBack !== "challenge" && achievementBack !== "player" && (
                 <>
                   <p className="selection-notice" role="status">
                     {pinNotice}
                   </p>
-                  <button className="primary" onClick={toggleAchievement}>
+                  <button className="primary" disabled={guestEnabled && (remote.savingPins || remote.collection.busy || remote.achievements[achievement]?.state !== "unlocked")} onClick={toggleAchievement}>
                     {pins.includes(achievement)
                       ? "Снять с витрины"
                       : "Выставить на витрину"}
@@ -966,31 +1007,32 @@ export default function Prototype() {
             <>
               <img
                 className="sheet-avatar"
-                src={a("avatar-sasha")}
+                src={opponent.data ? onlineAvatar(opponent.data) : selectedPlayer.avatar ?? a("avatar-sasha")}
                 alt="Саша"
               />
-              <h2>{selectedPlayer.name}</h2>
+              <h2>{opponent.data?.name ?? selectedPlayer.name}</h2>
+              {selectedPlayer.userId && <p>{opponent.error || opponent.data?.bio}</p>}
               <div className="opponent-stats">
                 <div>
-                  <b>42</b>
+                  <b>{selectedPlayer.userId ? opponent.data?.stats?.wins ?? "—" : 42}</b>
                   <span>Победы</span>
                 </div>
                 <div>
-                  <b>17</b>
+                  <b>{selectedPlayer.userId ? opponent.data?.stats?.losses ?? "—" : 17}</b>
                   <span>Поражения</span>
                 </div>
                 <div>
-                  <b>{selectedPlayer.points.toLocaleString("ru")}</b>
+                  <b>{(opponent.data?.rating ?? selectedPlayer.points).toLocaleString("ru")}</b>
                   <span>Рейтинг</span>
                 </div>
               </div>
               <Stickers
-                ids={[0, 1, 3]}
+                ids={selectedPlayer.userId ? remote.showcasePins(opponent.data?.showcase) : [0, 1, 3]}
                 onSelect={(i) => showAchievement(i, "player")}
               />
-              <button className="primary" onClick={showGames}>
+              {!selectedPlayer.userId && <button className="primary" onClick={showGames}>
                 Батл
-              </button>
+              </button>}
             </>
           )}
         </div>

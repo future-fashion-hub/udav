@@ -155,7 +155,10 @@ async function sameResult(host, guests, room, expected) {
   assert(reads.every(battle => battle.result?.resultId === first.resultId));
   assert.equal(first.outcome, expected);
   assert.equal(first.game, room.game);
-  assert(first.players.every(player => player.ratingDelta === 0));
+  for (const player of first.players) {
+    assert.equal(player.ratingAfter - player.ratingBefore, player.ratingDelta);
+    if (room.mode === "friendly") assert.equal(player.ratingDelta, 0);
+  }
   return first;
 }
 
@@ -274,6 +277,33 @@ await play("reaction", async (host, guest, room) => {
   guest.match.press();
   const result = await sameResult(host, [guest], room, "win");
   assert.equal(result.winnerId, self(guest));
+  if (process.env.UDAV_TEST_PROGRESS === "1") {
+    assert.equal(room.mode, "ranked");
+    const winner = result.players.find(player => player.userId === self(guest));
+    assert(winner.ratingDelta > 0);
+    const [profile, leaderboard, history, publicProfile] = await Promise.all([
+      guest.api.getProfile(), guest.api.leaderboard(), guest.api.history(), host.api.publicProfile(self(guest)),
+    ]);
+    assert.equal(profile.rating, winner.ratingAfter);
+    assert.equal(leaderboard.self.rating, winner.ratingAfter);
+    assert.equal(publicProfile.stats.wins, 1);
+    assert(history.items.some(item => item.id === room.battleId && item.outcome === "win" && item.ratingDelta === winner.ratingDelta));
+    let collection;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      collection = await guest.api.achievements();
+      if (collection.items.some(item => item.state === "unlocked")) break;
+      await delay(500);
+    }
+    assert.equal(collection.items.length, 37);
+    const unlocked = collection.items.find(item => item.state === "unlocked");
+    assert(unlocked, "a completed match unlocks an achievement");
+    const saved = await guest.api.updateShowcase({ achievementIds: [unlocked.achievementId], version: collection.showcase.version });
+    assert.deepEqual((await guest.api.achievements()).showcase, saved);
+    await assert.rejects(guest.api.updateShowcase(collection.showcase), { status: 409, code: "SHOWCASE_VERSION_CONFLICT" });
+    const cleared = await guest.api.updateShowcase({ achievementIds: [], version: saved.version });
+    assert.deepEqual(cleared.achievementIds, []);
+    console.log("ranked rating, history, unlocked achievement and versioned showcase: OK");
+  }
 });
 
 await play("memory", async (host, guest, room) => {

@@ -76,15 +76,18 @@ function checkMotion() {
   });
 }
 
-export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelHeader, duelShake }: {
+export function WebOnlineBattle({ onClose, onNavigate, avatar, navigation, duelHeader, duelShake, onFinished }: {
   onClose: () => void;
   onNavigate: (tab: string) => void;
+  onFinished: (id: string) => void;
   avatar: string;
   navigation: (onExit: () => void) => ReactNode;
   duelHeader: (rating: number, onExit: () => void) => ReactNode;
   duelShake: (you: number, rival: number, onExit: () => void, onShake?: () => void) => ReactNode;
 }) {
   const liveView = useRealtimeBattle(match);
+  const finishedId = liveView.result?.resultId;
+  useEffect(() => { if (finishedId) onFinished(finishedId); }, [finishedId, onFinished]);
   const [previewMode, setPreviewMode] = useState(isBattlePreviewUrl);
   const [preview, setPreview] = useState<BattlePreview | null>(() => isBattlePreviewUrl() ? createBattlePreview("reaction", 4) : null);
   const [practice, setPractice] = useState(false);
