@@ -414,6 +414,54 @@ if (!process.env.UDAV_TEST_GAME || process.env.UDAV_TEST_GAME === "group") {
   } finally { for (const client of [...members, outsider]) client.close(); }
 }
 
+if (process.env.UDAV_TEST_GAME === "android-group") {
+  const owner = testClient();
+  try {
+    for (const game of ["shake", "reaction", "memory"]) {
+      for (const size of [2, 3, 4]) {
+        const room = await owner.api.create(game, size, randomUUID());
+        assert.equal(room.capacity, size);
+        assert.equal(room.game, game);
+      }
+    }
+  } finally { owner.close(); }
+
+  for (const [game, size] of [["reaction", 3], ["memory", 4]]) {
+    const players = Array.from({ length: size }, () => testClient());
+    const [host, ...others] = players;
+    try {
+      await host.match.create(game, size);
+      const room = roomView(host).room;
+      assert(room, roomView(host).error);
+      for (const player of others) {
+        await player.match.join(room.code);
+        assert.equal(roomView(player).room?.game, game);
+        assert.equal(roomView(player).room?.capacity, size);
+      }
+      await until(() => players.every(player => canPlay(player) && gameState(player)?.players.length === size), "all players in the lobby");
+      for (const player of players.slice(0, -1)) player.match.ready();
+      await until(() => gameState(host)?.players.filter(player => player.ready).length === size - 1, "waiting for last player");
+      assert.equal(gameState(host).phase, "waiting");
+      players.at(-1).match.ready();
+      await until(() => players.every(player => gameState(player)?.phase === "active"), "group starts");
+      const offline = others[0];
+      const id = self(offline);
+      offline.match.setForeground(false);
+      offline.match.requestLeave();
+      assert.equal(roomView(offline).leaving, true);
+      offline.match.setForeground(true);
+      if (others.length > 1) {
+        await until(() => gameState(host)?.players.some(player => player.userId === id && player.eliminated), "offline leave reaches server");
+        for (const player of others.slice(1)) player.match.requestLeave();
+      }
+      const result = await until(() => roomView(host).result, "server final after group exits");
+      assert.equal(result.winnerId, self(host));
+      assert.equal((await host.api.battle(room.battleId)).result.resultId, result.resultId);
+      console.log(`${game} capacity ${size}, readiness, offline leave and server final: OK`);
+    } finally { players.forEach(player => player.close()); }
+  }
+}
+
 if (apiOrigin.startsWith("https:") && (!process.env.UDAV_TEST_GAME || process.env.UDAV_TEST_GAME === "demo")) {
   process.env.EXPO_PUBLIC_API_URL = apiOrigin;
   const { api, readEvent } = await import("../native/mvp-api.ts");

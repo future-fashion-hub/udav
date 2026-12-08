@@ -14,6 +14,7 @@
       "extends": "preview",
       "env": {
         "EXPO_PUBLIC_REALTIME_ENABLED": "1",
+        "EXPO_PUBLIC_GROUP_ROUNDS_ENABLED": "1",
         "EXPO_PUBLIC_API_URL": "https://udav.ugo.si"
       }
     },

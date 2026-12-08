@@ -6,6 +6,8 @@ type RoundResult = { round: number; winnerId: string | null; reason: string; sco
 type MatchRecord = {
   room: Room; userId: string; seq: number;
   stroke?: Stroke;
+  leaving?: boolean;
+  leaveCommand?: { id: string; seq: number };
 };
 type Connection = "connecting" | "connected" | "reconnecting" | "offline";
 type Command = "battle.ready" | "battle.strokes" | "battle.reaction.tap" | "battle.memory.press" | "battle.leave";
@@ -17,6 +19,7 @@ type Pending = {
 type View = {
   room?: Room; self?: Identity; state?: Snapshot; result?: Result; roundResult?: RoundResult;
   connection: Connection; busy: boolean; inputPending: boolean; readyPending: boolean; error: string;
+  leaving?: boolean;
 };
 
 const emptyView: View = { connection: "offline", busy: false, inputPending: false, readyPending: false, error: "" };
@@ -43,6 +46,9 @@ export class RealtimeBattle {
   private strokes: Stroke[] = [];
   private entry?: { value: string; key: string };
   private entryVersion = 0;
+  private leaveWritePending = false;
+  private leaveRetryAt = 0;
+  private leaveAcknowledged = false;
 
   constructor(private api: RealtimeApi, private storage: Storage) {}
 
@@ -62,6 +68,7 @@ export class RealtimeBattle {
     const body = this.saved ? JSON.stringify(this.saved) : null;
     this.actualWrite = this.actualWrite.catch(() => {}).then(() => this.storage.write(body));
     void this.actualWrite.catch(() => this.publish({ error: "Не удалось сохранить данные для восстановления партии." }));
+    return this.actualWrite;
   }
 
   async restore() {
@@ -73,7 +80,7 @@ export class RealtimeBattle {
       const saved = JSON.parse(raw) as MatchRecord;
       if (!saved.room?.battleId || !saved.userId || !Number.isSafeInteger(saved.seq)) return false;
       this.saved = saved;
-      this.publish({ room: saved.room, connection: "connecting" });
+      this.publish({ room: saved.room, leaving: saved.leaving, connection: "connecting" });
       this.reconnectNow();
       return true;
     } catch (error) {
@@ -143,6 +150,7 @@ export class RealtimeBattle {
     clearTimeout(this.deadline);
     const socket = this.socket;
     this.socket = undefined;
+    this.leaveRetryAt = 0;
     socket?.close();
     this.strokes = [];
   }
@@ -181,6 +189,12 @@ export class RealtimeBattle {
       current.onerror = disconnected;
     } catch (error) {
       if (epoch !== this.epoch) return;
+      if (error instanceof RealtimeApiError && ["SESSION_EXPIRED", "GUEST_REQUIRED"].includes(error.code)) {
+        this.disconnect();
+        if (error.code === "GUEST_REQUIRED") this.reset();
+        this.publish({ connection: "offline", error: onlineError(error) });
+        return;
+      }
       if (error instanceof RealtimeApiError && terminalRoomErrors.includes(error.code)) {
         this.reset();
         this.publish({ error: onlineError(error) });
@@ -202,8 +216,11 @@ export class RealtimeBattle {
   private async readResult(room: Room, epoch: number) {
     try {
       const battle: Battle = await this.api.battle(room.battleId);
-      if (this.view.room?.battleId === room.battleId && battle.result && !this.view.result) {
+      if (this.view.room?.battleId !== room.battleId || this.view.result) return;
+      if (battle.result) {
         this.finish(battle.result, battle.state);
+      } else if (epoch === this.epoch && this.saved?.leaving && battle.state.players.some(player => player.userId === this.saved?.userId && player.eliminated)) {
+        this.reset();
       }
     } catch (error) {
       if (epoch !== this.epoch || !(error instanceof RealtimeApiError) || !terminalRoomErrors.includes(error.code)) return;
@@ -232,6 +249,12 @@ export class RealtimeBattle {
     }
     if (event.battleId !== battleId || !Number.isSafeInteger(serverSeq)) return;
     if (type === "battle.ack" || type === "battle.action_rejected") {
+      if (this.saved?.leaveCommand?.id === payload.actionId) {
+        if (type === "battle.ack" || payload.code === "BATTLE_FINISHED") this.leaveAcknowledged = true;
+        this.requestSnapshot();
+        if (this.view.room) void this.readResult(this.view.room, this.epoch);
+        return;
+      }
       const pending = this.pending.get(payload.actionId);
       if (!pending) return;
       if (type === "battle.ack") {
@@ -258,6 +281,10 @@ export class RealtimeBattle {
     }
     if (type === "battle.state" && Array.isArray(payload.players)) {
       const state = payload as Snapshot;
+      if (this.saved?.leaving && state.phase !== "finished" && state.players.some(player => player.userId === this.saved?.userId && player.eliminated)) {
+        this.reset();
+        return;
+      }
       const start = state.startsAt ? this.clock.received + Date.parse(state.startsAt) - server : 0;
       // Delayed snapshots may move the estimate backwards in game time. Keep
       // the earliest local estimate for this start so consecutive strokes stay ordered.
@@ -271,6 +298,7 @@ export class RealtimeBattle {
       this.retries = 0;
       const roundResult = this.view.roundResult?.round === state.round ? this.view.roundResult : undefined;
       this.publish({ state, roundResult, connection: "connected", error: this.view.connection === "connected" ? this.view.error : "" });
+      if (this.saved?.leaving && state.phase === "finished" && this.view.room) void this.readResult(this.view.room, this.epoch);
       this.tick();
       this.sendRequestedReady();
       return;
@@ -297,7 +325,7 @@ export class RealtimeBattle {
     this.pending.clear();
     this.saved = undefined;
     this.persist();
-    this.publish({ result, state, error: "", readyPending: false, inputPending: false });
+    this.publish({ result, state, leaving: false, error: "", readyPending: false, inputPending: false });
   }
 
   private updatePending() {
@@ -308,7 +336,7 @@ export class RealtimeBattle {
   }
 
   private send(type: Command, payload?: object, ttl = 5000, memoryIndex?: number) {
-    if (!this.saved || this.view.connection !== "connected" || this.socket?.readyState !== 1 || this.view.result) return false;
+    if (!this.saved || this.saved.leaving || this.view.connection !== "connected" || this.socket?.readyState !== 1 || this.view.result) return false;
     const id = this.api.uuid();
     const seq = ++this.saved.seq;
     this.persist();
@@ -326,6 +354,7 @@ export class RealtimeBattle {
   }
 
   tick = () => {
+    if (this.saved?.leaving) { this.sendLeave(); return; }
     const now = performance.now();
     const currentPlayer = this.view.state?.players.find(player => player.userId === this.view.self?.userId);
     const context = actionContext(this.view.state);
@@ -403,7 +432,7 @@ export class RealtimeBattle {
   };
 
   stroke = (direction: 1 | -1) => {
-    if (!this.saved || this.view.state?.game !== "shake" || this.view.state.phase !== "active"
+    if (!this.saved || this.saved.leaving || this.view.state?.game !== "shake" || this.view.state.phase !== "active"
       || this.view.result || this.view.connection !== "connected" || this.currentPlayer()?.eliminated
       || !this.start || this.strokes.length >= 2) return;
     const elapsedMs = this.elapsedMs();
@@ -424,6 +453,50 @@ export class RealtimeBattle {
     this.reset();
   };
 
+  requestLeave = () => {
+    if (!this.saved || this.view.result) { this.reset(); return; }
+    if (this.saved.leaving) return;
+    this.saved.leaving = true;
+    this.pending.clear();
+    this.readyRoomId = undefined;
+    this.strokes = [];
+    this.publish({ leaving: true, inputPending: false, readyPending: false, error: "" });
+    this.saveLeave();
+    if (this.view.connection === "offline") this.reconnectNow();
+  };
+
+  private saveLeave() {
+    const record = this.saved;
+    this.leaveWritePending = true;
+    void this.persist().then(() => {
+      if (record !== this.saved) return;
+      this.leaveWritePending = false;
+      this.sendLeave();
+    }).catch(() => {
+      if (record !== this.saved) return;
+      this.leaveWritePending = false;
+      this.leaveRetryAt = performance.now() + 1000;
+      if (record) record.leaveCommand = undefined;
+    });
+  }
+
+  private sendLeave() {
+    const saved = this.saved;
+    const socket = this.socket;
+    if (!saved?.leaving || this.leaveWritePending || this.leaveAcknowledged || performance.now() < this.leaveRetryAt
+      || this.view.connection !== "connected" || socket?.readyState !== 1) return;
+    if (!saved.leaveCommand) {
+      saved.leaveCommand = { id: this.api.uuid(), seq: ++saved.seq };
+      this.saveLeave();
+      return;
+    }
+    this.leaveRetryAt = performance.now() + 600;
+    try { socket.send(JSON.stringify({ v: 1, type: "battle.leave", battleId: saved.room.battleId, ...saved.leaveCommand })); }
+    catch { socket.close(); }
+  }
+
+  forget = async () => { this.reset(); await this.actualWrite; };
+
   private reset() {
     this.disconnect();
     this.entryVersion++;
@@ -433,6 +506,9 @@ export class RealtimeBattle {
     this.pending.clear();
     this.readyRoomId = undefined;
     this.entry = undefined;
+    this.leaveWritePending = false;
+    this.leaveRetryAt = 0;
+    this.leaveAcknowledged = false;
     this.persist();
     this.view = emptyView;
     this.publish({});

@@ -12,7 +12,7 @@ import { BattleResult, MiniArenaView } from "./MiniGames";
 import { onlineIcons } from "./icons";
 import { games, type Game } from "./mini-battle";
 import { ActionButton, NativeArena, NativeLobby, NativeOnlineHeader, NativeResults, OnlineIcon, OnlineNotice, Wave, gameArt } from "./NativeOnlineScreens";
-import { defaultRoomCapacity, invitationMessage, normalizeRoomCode, onlineInk, onlineLilac, onlineLime, onlinePaper } from "./online-presentation";
+import { invitationMessage, normalizeRoomCode, onlineInk, onlineLilac, onlineLime, onlinePaper } from "./online-presentation";
 import { createRealtimeApi, type Storage } from "./realtime-api";
 import { RealtimeBattle } from "./realtime-battle";
 import { roomQr, scannedRoomCode } from "./room-qr";
@@ -39,6 +39,7 @@ export const nativeGuestAccount = {
   api,
   hasSavedSession: api.hasSavedSession,
   profile: api.profile,
+  async replace() { await match.forget(); await api.replaceGuest(); },
   async wasDismissed() { return await AsyncStorage.getItem(accountDismissalKey) === "1"; },
   rememberDismissal: () => AsyncStorage.setItem(accountDismissalKey, "1"),
 };
@@ -47,16 +48,29 @@ export function resumeNativeBattle() {
   return match.restore();
 }
 
-export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, onNavigate, onFinished }: {
+export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, onNavigate, onFinished, expired, onExpired }: {
   width: number; height: number; top: number; bottom: number; avatar: ImageSourcePropType;
   onClose: () => void; onNavigate: (tab: string) => void; onFinished: (id: string) => void;
+  expired: boolean; onExpired: () => void;
 }) {
   const view = useRealtimeBattle(match);
   const finishedId = view.result?.resultId;
   useEffect(() => { if (finishedId) onFinished(finishedId); }, [finishedId, onFinished]);
   const [step, setStep] = useState<Step>("choice");
   const [game, setGame] = useState<Game>("reaction");
-  const [capacity, setCapacity] = useState(() => defaultRoomCapacity("reaction", groupRounds));
+  const [capacity, setCapacity] = useState(2);
+  const leaveDestination = useRef<string | null>(null);
+  const leaving = useRef(false);
+  useEffect(() => {
+    if (view.leaving) { leaving.current = true; return; }
+    if (!leaving.current) return;
+    leaving.current = false;
+    const destination = leaveDestination.current;
+    leaveDestination.current = null;
+    if (view.room) return;
+    onClose();
+    if (destination) onNavigate(destination);
+  }, [view.leaving, view.room, onClose, onNavigate]);
   const [code, setCode] = useState("");
   const [showCode, setShowCode] = useState(false);
   const [showQr, setShowQr] = useState(false);
@@ -68,7 +82,7 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
   const [codeNotice, setCodeNotice] = useState("");
   const [sensorBusy, setSensorBusy] = useState(false);
   const shake = view.room?.game === "shake";
-  const sensing = shake && view.active && view.connected && !view.you?.eliminated;
+  const sensing = shake && view.active && view.connected && !view.you?.eliminated && !view.leaving && !expired;
 
   useEffect(() => {
     match.setForeground(AppState.currentState === "active");
@@ -93,11 +107,13 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
   function close() {
     Keyboard.dismiss();
     stopScanner();
+    if (view.room && !view.result) { match.requestLeave(); return; }
     match.leave();
     onClose();
   }
 
   function navigate(tab: string) {
+    if (view.room && !view.result) { leaveDestination.current = tab; close(); return; }
     close();
     onNavigate(tab);
   }
@@ -111,7 +127,7 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
 
   function chooseGame(next: Game) {
     setGame(next);
-    setCapacity(defaultRoomCapacity(next, groupRounds));
+    setCapacity(2);
     match.setError("");
   }
 
@@ -172,6 +188,12 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
       if (scanOpen.current && !permission.granted) setScanNotice("Разреши доступ к камере в настройках или введи код вручную.");
     } catch { if (scanOpen.current) setScanNotice("Камера недоступна. Введи код вручную."); }
   }
+
+  if (expired || view.leaving) return <Modal visible transparent animationType="none" onRequestClose={expired ? onExpired : () => {}}>
+    <OnlineSheet height={height} bottom={bottom} title={expired ? "Сессия истекла" : "Завершаем выход…"} onDismiss={expired ? onExpired : () => {}}>
+      {expired ? <ActionButton label="К гостевому аккаунту" onPress={onExpired} /> : <OnlineNotice>{view.error || "Ждём подтверждения сервера."}</OnlineNotice>}
+    </OnlineSheet>
+  </Modal>;
 
   if (view.room && view.duel) {
     const { game: mode, code: roomCode } = view.room;
@@ -262,7 +284,7 @@ export function RealtimeOnline({ width, height, top, bottom, avatar, onClose, on
   }
 
   const title = step === "create" ? "Выбери игру" : step === "join" ? "Войти по коду" : "Батл с друзьями";
-  const sizes = game === "shake" ? [2, 3, 4] : groupRounds ? [2, 4] : [];
+  const sizes = game === "shake" || groupRounds ? [2, 3, 4] : [2];
   const dismiss = () => { if (scanning) stopScanner(); else if (!view.busy) close(); };
   return <Modal visible transparent animationType="slide" onRequestClose={dismiss}>
     <OnlineSheet height={height} bottom={bottom} title={title} onDismiss={dismiss}

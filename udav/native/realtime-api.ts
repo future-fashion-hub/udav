@@ -76,6 +76,13 @@ export function createRealtimeApi(options: ApiOptions) {
   let authenticating: Promise<Session> | undefined;
   let record: SessionRecord | undefined;
   let identity: Identity | undefined;
+  let expired = false;
+  const sessionListeners = new Set<() => void>();
+  function setExpired(value: boolean) {
+    if (expired === value) return;
+    expired = value;
+    sessionListeners.forEach(listener => listener());
+  }
 
   async function raw<T>(path: string, { method = "GET", body, key, token, timeout = 5000 }: RequestOptions = {}) {
     const headers: Record<string, string> = { Accept: "application/json" };
@@ -106,7 +113,7 @@ export function createRealtimeApi(options: ApiOptions) {
     record = next;
   }
 
-  async function establishSession(): Promise<Session> {
+  async function establishSession(allowGuest: boolean): Promise<Session> {
     const saved = await sessionStorage.read();
     record = saved ? JSON.parse(saved) as SessionRecord : {};
     let next: Session | undefined;
@@ -122,13 +129,18 @@ export function createRealtimeApi(options: ApiOptions) {
         if (error.code === "REFRESH_RETRY_UNAVAILABLE" && platform === "web"
           && Date.now() - (record.refreshAt ?? 0) >= 60000) {
           await save({ ...record, refreshKey: undefined, refreshAt: undefined });
-          return establishSession();
+          return establishSession(allowGuest);
         }
         if (!["INVALID_REFRESH_TOKEN", "REFRESH_TOKEN_REUSED", "REFRESH_RETRY_UNAVAILABLE"].includes(error.code)) throw error;
+        if (platform === "android") {
+          setExpired(true);
+          throw new RealtimeApiError(401, "SESSION_EXPIRED");
+        }
         await save({ guestKey: record.guestKey, guestAt: record.guestAt });
       }
     }
     if (!next) {
+      if (!allowGuest) throw new RealtimeApiError(401, "GUEST_REQUIRED");
       const now = Date.now();
       if (!record.guestKey || now - (record.guestAt ?? 0) >= 590000) {
         await save({ ...record, guestKey: uuid(), guestAt: now });
@@ -148,14 +160,20 @@ export function createRealtimeApi(options: ApiOptions) {
     return session;
   }
 
-  async function authenticate() {
+  async function authenticate(allowGuest = platform === "web") {
+    if (expired) throw new RealtimeApiError(401, "SESSION_EXPIRED");
     if (session && Date.parse(session.accessExpiresAt) > Date.now() + 15000) return session;
-    authenticating ??= serializeAuth(establishSession).finally(() => { authenticating = undefined; });
-    return authenticating;
+    authenticating ??= serializeAuth(() => establishSession(allowGuest)).finally(() => { authenticating = undefined; });
+    try { return await authenticating; }
+    catch (error) {
+      if (!allowGuest || !(error instanceof RealtimeApiError) || error.code !== "GUEST_REQUIRED") throw error;
+      authenticating ??= serializeAuth(() => establishSession(true)).finally(() => { authenticating = undefined; });
+      return authenticating;
+    }
   }
 
-  async function authorized<T>(path: string, config?: RequestOptions) {
-    const initial = await authenticate();
+  async function authorized<T>(path: string, config?: RequestOptions, allowGuest?: boolean) {
+    const initial = await authenticate(allowGuest);
     try {
       return await raw<T>(path, { ...config, token: initial.accessToken });
     } catch (error) {
@@ -179,6 +197,21 @@ export function createRealtimeApi(options: ApiOptions) {
     origin,
     uuid,
     identity: () => identity,
+    sessionExpired: () => expired,
+    subscribeSession: (listener: () => void) => {
+      sessionListeners.add(listener);
+      return () => { sessionListeners.delete(listener); };
+    },
+    startGuest: async () => { await authenticate(true); },
+    async replaceGuest() {
+      if (!expired) return;
+      const stored = await sessionStorage.read();
+      if (stored && (JSON.parse(stored) as SessionRecord).refreshToken) await sessionStorage.write(null);
+      session = undefined;
+      identity = undefined;
+      await serializeAuth(() => establishSession(true));
+      setExpired(false);
+    },
     async hasSavedSession() {
       if (session) return true;
       const saved = await sessionStorage.read();
@@ -204,8 +237,8 @@ export function createRealtimeApi(options: ApiOptions) {
     confirmAvatarUpload: (id: string) => authorized<{ assetId: string }>(
       `/v1/me/avatar-uploads/${encodeURIComponent(id)}/confirm`, { method: "POST", timeout: 15000 }),
     create: (game: Game, capacity: number, key: string) =>
-      authorized<Room>("/v1/battle-codes", { method: "POST", body: { game, capacity }, key }),
-    join: (code: string, key: string) => authorized<Room>("/v1/battle-codes/join", { method: "POST", body: { code }, key }),
+      authorized<Room>("/v1/battle-codes", { method: "POST", body: { game, capacity }, key }, true),
+    join: (code: string, key: string) => authorized<Room>("/v1/battle-codes/join", { method: "POST", body: { code }, key }, true),
     battle: (id: string) => authorized<Battle>(`/v1/battles/${encodeURIComponent(id)}`),
     ticket: () => authorized<{ ticket: string }>("/v1/realtime-ticket", { method: "POST", timeout: 3200 }),
     connect(ticket: string) {
@@ -229,6 +262,8 @@ export function onlineError(error: unknown) {
     BATTLE_PLAYER_BUSY: "Один из игроков уже участвует в другом батле.",
     BATTLE_SUBSCRIPTION_REQUIRED: "Подключение к комнате восстанавливается.",
     SESSION_CHANGED: "Сессия истекла. Открой новую комнату или войди по коду.",
+    SESSION_EXPIRED: "Сессия истекла. Чтобы играть онлайн, создай новый гостевой аккаунт.",
+    GUEST_REQUIRED: "Открой гостевой аккаунт, чтобы продолжить.",
     INVALID_AUTH_ORIGIN: "Этот адрес веб-приложения не разрешён сервером.",
     PROFILE_VERSION_CONFLICT: "Профиль обновился на другом устройстве. Нажми «Сохранить» ещё раз.",
     SHOWCASE_VERSION_CONFLICT: "Витрина обновилась. Проверь её и повтори выбор.",
